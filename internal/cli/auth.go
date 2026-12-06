@@ -14,11 +14,17 @@ import (
 	"spotplay/internal/flags"
 )
 
-const spdcInstructions = `Sign in to open.spotify.com in your browser, then copy the sp_dc cookie value
-(in browser DevTools > Application > Cookies > https://open.spotify.com) and
-paste it here. Only the cookie value is stored, owner-only, at
-~/Library/Application Support/spotplay/sp_dc.json (macOS) or
-$XDG_CONFIG_HOME/spotplay/sp_dc.json (Linux).`
+// spdcSteps explains where to find the sp_dc cookie. The login prompt and
+// 'spotplay help auth' both show it.
+const spdcSteps = `To sign in with your Spotify web session:
+  1. Sign in at https://open.spotify.com in your browser.
+  2. Open DevTools > Application > Cookies > https://open.spotify.com
+     (Storage > Cookies in Firefox and Safari).
+  3. Copy the value of the sp_dc cookie.`
+
+const spdcStorage = `spotplay saves only the cookie value, readable only by you, in
+~/Library/Application Support/spotplay/sp_dc.json on macOS or
+$XDG_CONFIG_HOME/spotplay/sp_dc.json on Linux.`
 
 const setupInstructions = `Create a Web API app at https://developer.spotify.com/dashboard and register
 the exact redirect URI http://127.0.0.1:43821/callback. Copy its Client ID,
@@ -31,7 +37,9 @@ const authHelp = `Authentication:
   auth status                Show local credentials, expiry and cooldown (offline)
   auth logout                Remove credentials stored by spotplay on this computer
 
-` + spdcInstructions + `
+` + spdcSteps + `
+
+` + spdcStorage + `
 
 ` + setupInstructions + `
 
@@ -94,7 +102,15 @@ func login(ctx context.Context, streams Streams, settings config.Settings) error
 		return errors.New("no sp_dc cookie configured; run \"spotplay auth\" in a terminal, " +
 			"or set SPOTPLAY_SP_DC / SPOTPLAY_COOKIE_FILE for non-interactive use")
 	}
-	if _, err := fmt.Fprint(streams.Err, spdcInstructions+"\\n\\nsp_dc cookie: "); err != nil {
+	path, err := auth.SPDCPath()
+	if err != nil {
+		return err
+	}
+	prompt := spdcSteps + "\n\n" +
+		"spotplay saves only the cookie value, readable only by you, at\n" +
+		"  " + path + "\n\n" +
+		"Paste the sp_dc cookie: "
+	if _, err := fmt.Fprint(streams.Err, prompt); err != nil {
 		return err
 	}
 	value, err := promptSecret(ctx, streams.Terminal)

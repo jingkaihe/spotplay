@@ -71,6 +71,9 @@ func TestInteractiveAuthDispatch(t *testing.T) {
 		if err == nil || !strings.Contains(notices.String(), "sp_dc cookie:") {
 			t.Errorf("%v did not offer interactive onboarding", args)
 		}
+		if strings.Contains(notices.String(), `\n`) {
+			t.Errorf("%v prompt contains an escaped newline: %q", args, notices.String())
+		}
 	}
 	{
 		var notices bytes.Buffer

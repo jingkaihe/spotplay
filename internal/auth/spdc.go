@@ -247,6 +247,11 @@ func spdcExchange(ctx context.Context, client *http.Client, spdc string, transpo
 	return spdcCredential{SPDC: spdc, AccessToken: payload.AccessToken, ExpiresAt: expires}, nil
 }
 
+// SPDCPath returns the file where SPDCLogin saves the cookie.
+func SPDCPath() (string, error) {
+	return spdcPath()
+}
+
 func spdcPath() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
