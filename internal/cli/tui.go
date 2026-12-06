@@ -18,7 +18,7 @@ func newTUICommand(streams Streams) *cobra.Command {
 		Short: "Control playback interactively, with cover art",
 		Long: "Show what's playing with its cover art and the queue, search, browse albums, " +
 			"artists and playlists, and control playback with the keyboard. Press ? for keys. " +
-			"It needs the web session login ('spotplay auth login --mode cookies').\n\n" +
+			"Sign in with 'spotplay auth' first.\n\n" +
 			"The gruvbox theme follows the terminal's background unless --theme picks one. " +
 			"Cover art uses the Kitty graphics protocol (Kitty, Ghostty) or iTerm2's inline images; " +
 			"other terminals and multiplexers such as tmux show no art.",
@@ -37,7 +37,7 @@ func newTUICommand(streams Streams) *cobra.Command {
 				return err
 			}
 			if !auth.SPDCConfigured() {
-				return errors.New("the TUI needs the web session login; run 'spotplay auth login --mode cookies'")
+				return errors.New("the TUI needs you to sign in; run 'spotplay auth'")
 			}
 			// Bubble Tea would otherwise open the controlling TTY itself.
 			out, ok := streams.Out.(*os.File)

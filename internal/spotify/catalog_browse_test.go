@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -240,35 +238,6 @@ func TestCatalogPodcastSearch(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"release_date":"2021-01-11"`)
 	assert.Contains(t, string(data), `"show":{"id":"79CkJF3UJTHFV8Dse3Oy0P","name":"Huberman Lab","type":"show"`)
-}
-
-func TestWebAPIBrowsePassesThrough(t *testing.T) {
-	var paths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path+"?"+r.URL.RawQuery)
-		fmt.Fprint(w, `{"items": []}`)
-	}))
-	defer srv.Close()
-	for _, args := range [][]string{
-		{"album", "tracks", fixtureAlbumURI},
-		{"artist", "albums", "4tZwfgrHOc3mvqYlEYSvVi"},
-		{"show", "episodes", showURI},
-	} {
-		_, err := callWebAPI(t.Context(), srv.Client(), srv.URL+"/v1", "oauth-token", catalogRequest(t, args...))
-		require.NoError(t, err, strings.Join(args, " "))
-	}
-	assert.Equal(t, []string{
-		"/v1/albums/4aawyAB9vmqN3uQ7FjRGTy/tracks?limit=50&offset=0",
-		"/v1/artists/4tZwfgrHOc3mvqYlEYSvVi/albums?include_groups=album%2Csingle%2Ccompilation&limit=20&offset=0",
-		"/v1/shows/79CkJF3UJTHFV8Dse3Oy0P/episodes?limit=20&offset=0",
-	}, paths)
-}
-
-func TestWebAPIQueueRemoveNeedsConnect(t *testing.T) {
-	testutil.NoHTTP(t)
-	r := catalogRequest(t, "queue", "remove", fixtureTrackURI)
-	_, err := callWebAPI(t.Context(), spotifyHTTP(), "https://api.spotify.com/v1", "oauth-token", r)
-	require.ErrorContains(t, err, "--transport connect")
 }
 
 func TestCatalogPathID(t *testing.T) {

@@ -14,28 +14,27 @@ Set up once with `mise trust && mise install && mise run deps`. Keep the Go vers
 ## Layout
 
 - `main.go`: entry point, signal handling and exit codes.
-- `internal/cli`: Cobra root (built fresh per run), wiring, auth status and onboarding. `version` runs before settings load.
-- `internal/config`: settings precedence is flags, then `SPOTPLAY_*` env, then `~/.config/spotplay/config.toml` (XDG-aware; legacy YAML is still read), then defaults.
+- `internal/cli`: Cobra root (built fresh per run), wiring, sign-in and auth status. `version` runs before settings load.
+- `internal/config`: settings precedence is flags, then `SPOTPLAY_*` env, then `~/.config/spotplay/config.toml` (XDG-aware) or the `--config` file (TOML or YAML), then defaults.
 - `internal/commands`: command definitions, request building and URI validation. No I/O.
-- `internal/auth`: sp_dc cookie login (default, `--mode cookies`), Chrome cookie import, OAuth PKCE (`--mode oauth`) and token storage.
+- `internal/auth`: sp_dc cookie login, Chrome cookie import and token storage.
 - `internal/spotify`: backend execution, cooldowns and output.
-- `internal/tui`: Bubble Tea TUI (`spotplay tui`), cookie login only. It builds every request with `commands.Build` from CLI arguments and sends it through `spotify.Execute`, so new TUI features start as CLI commands. It polls gently and queues writes one at a time. `termimage` (ported from kodelet) draws cover art with Kitty placeholders or iTerm2 images.
+- `internal/tui`: Bubble Tea TUI (`spotplay tui`). It builds every request with `commands.Build` from CLI arguments and sends it through `spotify.Execute`, so new TUI features start as CLI commands. It polls gently and queues writes one at a time. `termimage` (ported from kodelet) draws cover art with Kitty placeholders or iTerm2 images.
 - `internal/version`: build metadata, set by GoReleaser ldflags.
 - `internal/testutil`: temporary homes and offline HTTP helpers.
 
 ## Spotify caveats
 
-- The backend follows the credential (`auth.TokenSource`). sp_dc tokens use pathfinder GraphQL and private Connect. OAuth tokens use the public Web API, because private services reject them with a 403. Never fall back from one backend to the other.
+- The sp_dc login is the only sign-in. Its web-player token can't call the public Web API, so player commands use private Connect and catalog commands use pathfinder GraphQL. Requests are still modelled on Web API paths, and output keeps the Web API JSON shape.
 - The pathfinder query hashes, the Connect protocol and the TOTP secret (scraped from the web-player bundle) are unofficial and can change. Fail with a clear error.
-- Never retry writes automatically. Player writes can return 200 with a non-JSON body; treat that as success.
-- OAuth apps stay in Development Mode, so `playlist items` only works on playlists the user owns or collaborates on.
+- Never retry writes automatically: Spotify may have applied a write even if its reply was lost.
 - Chrome import is macOS-only and reads the Keychain only after the user confirms. Keep builds CGo-free (`modernc.org/sqlite`).
 
 ## Rules
 
 - Write readable, idiomatic Go. Break up long lines and nested literals.
 - Keep tests offline. Never read real tokens or cookies, print secrets, or touch the user's account without asking (player writes change their real queue). Live tests are opt-in, for example `SPOTPLAY_LIVE_CHROME=1`.
-- Prompt only on a terminal, on stderr, and only for a missing login credential. Save only the public client ID to config.
+- Prompt only on a terminal, on stderr, and only for a missing login credential. spotplay never writes the settings file.
 - testify: `require` for setup and anything later lines depend on, `assert` for independent checks, and only `assert` in HTTP handlers, transports and goroutines.
 - When flags or auth change, update CLI help, tests and the README together.
 - Other sessions may commit at the same time, so check `git status` and `git log` before committing. Commit with `git commit -sm 'one-line subject'`, starting with a lowercase letter.

@@ -84,9 +84,9 @@ func newTrackCommand(run requestRunner) *cobra.Command {
 		q := url.Values{"ids": {strings.Join(ids, ",")}}
 		return Request{Method: http.MethodGet, Path: "/tracks", Query: q, View: "tracks"}, nil
 	})
-	info.Long = "Show the name, artists, album, duration and cover art of up to 50 tracks, " +
-		"in input order. Play counts need the cookie sign-in. TRACK accepts a Spotify URI, " +
-		"open.spotify.com URL, or bare track ID. With --json, unknown tracks are null."
+	info.Long = "Show the name, artists, album, duration, play count and cover art of up to 50 " +
+		"tracks, in input order. TRACK accepts a Spotify URI, open.spotify.com URL, or bare " +
+		"track ID. With --json, unknown tracks are null."
 	cmd.AddCommand(info)
 	return cmd
 }
@@ -103,8 +103,7 @@ func newArtistCommand(run requestRunner) *cobra.Command {
 	})
 	top.Long = "Show the 10 tracks of an artist page's Popular list with their play counts, plus " +
 		"the artist's monthly listeners. Spotify's order weighs recent listening; sort by play " +
-		"count for all-time favourites. Needs the cookie sign-in: Spotify no longer offers artist " +
-		"top tracks to OAuth apps. ARTIST accepts a Spotify URI, open.spotify.com URL, or bare artist ID."
+		"count for all-time favourites. ARTIST accepts a Spotify URI, open.spotify.com URL, or bare artist ID."
 	page := pageOptions{limit: 20, minLimit: 1, maxLimit: 50}
 	albums := requestCommand("albums ARTIST", "List an artist's albums, singles and compilations", cobra.ExactArgs(1), run, func(args []string) (Request, error) {
 		q, err := page.query()
@@ -118,8 +117,8 @@ func newArtistCommand(run requestRunner) *cobra.Command {
 		q.Set("include_groups", "album,single,compilation")
 		return Request{Method: http.MethodGet, Path: "/artists/" + id + "/albums", Query: q, View: "page"}, nil
 	})
-	albums.Long = "List an artist's albums, then singles and compilations. With the cookie sign-in " +
-		"this is the discography on the artist page, which may leave out older releases of prolific " +
+	albums.Long = "List an artist's albums, then singles and compilations. This is the " +
+		"discography on the artist page, which may leave out older releases of prolific " +
 		"artists. ARTIST accepts a Spotify URI, open.spotify.com URL, or bare artist ID."
 	page.register(albums.Flags())
 	cmd.AddCommand(top, albums)
@@ -140,7 +139,7 @@ func newAlbumCommand(run requestRunner) *cobra.Command {
 		}
 		return Request{Method: http.MethodGet, Path: "/albums/" + id + "/tracks", Query: q, View: "page"}, nil
 	})
-	tracks.Long = "List an album's tracks in order. With the cookie sign-in they include play counts. " +
+	tracks.Long = "List an album's tracks in order, with play counts. " +
 		"ALBUM accepts a Spotify URI, open.spotify.com URL, or bare album ID."
 	page.register(tracks.Flags())
 	cmd.AddCommand(tracks)

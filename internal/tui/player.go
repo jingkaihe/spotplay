@@ -375,7 +375,7 @@ func (p spotifyPlayer) read(ctx context.Context, args ...string) ([]byte, string
 		return nil, "", fmt.Errorf("%s is not a read", strings.Join(args, " "))
 	}
 	var notices bytes.Buffer
-	data, err := spotify.Execute(ctx, r, "auto", false, &notices)
+	data, err := spotify.Execute(ctx, r, false, &notices)
 	return data, lastNotice(notices.String()), err
 }
 
@@ -416,7 +416,7 @@ func (p spotifyPlayer) Devices(ctx context.Context) ([]device, error) {
 }
 
 func (p spotifyPlayer) Send(ctx context.Context, r commands.Request) error {
-	_, err := spotify.Execute(ctx, r, "auto", false, io.Discard)
+	_, err := spotify.Execute(ctx, r, false, io.Discard)
 	return err
 }
 

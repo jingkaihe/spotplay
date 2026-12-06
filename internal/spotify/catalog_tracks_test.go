@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -326,35 +325,6 @@ func TestCatalogTrackInfoStopsOnRateLimit(t *testing.T) {
 	assert.LessOrEqual(t, calls.Load(), int32(lookupConcurrency), "lookups continued after a 429")
 }
 
-func TestWebAPITrackInfo(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "Bearer oauth-token", r.Header.Get("Authorization"))
-		switch r.URL.Path {
-		case "/v1/tracks/3n3Ppam7vgaVa1iaRUc9Lp":
-			fmt.Fprint(w, `{"name":"Found","uri":"spotify:track:3n3Ppam7vgaVa1iaRUc9Lp","album":{"images":[{"url":"https://img"}]}}`)
-		case "/v1/tracks/0DiWol3AO6WpXZgp0goxAV":
-			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"error":{"status":404,"message":"Resource not found"}}`)
-		default:
-			w.WriteHeader(http.StatusBadRequest)
-		}
-	}))
-	defer srv.Close()
-	r, err := testutil.BuildRequest([]string{"track", "info", fixtureTrackURI, fixtureTrackURI2})
-	require.NoError(t, err)
-	data, err := callWebAPI(t.Context(), srv.Client(), srv.URL+"/v1", "oauth-token", r)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"tracks":[
-		{"name":"Found","uri":"spotify:track:3n3Ppam7vgaVa1iaRUc9Lp","album":{"images":[{"url":"https://img"}]}},
-		null
-	]}`, string(data))
-
-	r, err = testutil.BuildRequest([]string{"track", "info", fixtureTrackID(1)})
-	require.NoError(t, err)
-	_, err = callWebAPI(t.Context(), srv.Client(), srv.URL+"/v1", "oauth-token", r)
-	require.ErrorContains(t, err, "Spotify HTTP 400")
-}
-
 func TestGroupDigits(t *testing.T) {
 	for n, want := range map[int64]string{0: "0", 999: "999", 1000: "1,000", 2592720581: "2,592,720,581", -1234: "-1,234"} {
 		assert.Equal(t, want, groupDigits(n))
@@ -456,14 +426,6 @@ func TestCatalogArtistTopAlbumLookupFailure(t *testing.T) {
 			assert.Contains(t, string(data), "Hit 9000")
 		})
 	}
-}
-
-func TestArtistTopNeedsCookieLogin(t *testing.T) {
-	testutil.NoHTTP(t)
-	r, err := testutil.BuildRequest([]string{"artist", "top", "4tZwfgrHOc3mvqYlEYSvVi"})
-	require.NoError(t, err)
-	_, err = callWebAPI(t.Context(), spotifyHTTP(), "https://api.spotify.com/v1", "oauth-token", r)
-	require.ErrorContains(t, err, "--mode cookies")
 }
 
 func TestArtistTopTracksID(t *testing.T) {

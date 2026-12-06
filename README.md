@@ -18,13 +18,7 @@ Archives are also on [GitHub releases](https://github.com/jingkaihe/spotplay/rel
 
 Sign in to [open.spotify.com](https://open.spotify.com) in your browser, then run `spotplay auth`. On macOS with Chrome it offers to import your session; otherwise paste the `sp_dc` cookie from your browser's DevTools (Application → Cookies → `https://open.spotify.com`). For scripts, set `SPOTPLAY_SP_DC` or `SPOTPLAY_COOKIE_FILE` instead.
 
-This web session login uses unofficial APIs that Spotify can change; if commands start failing, sign in again.
-
-### Spotify OAuth
-
-To use Spotify's official Web API instead, create an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) with **Web API** and the redirect URI `http://127.0.0.1:43821/callback`, then run `spotplay auth login --mode oauth` and paste its Client ID. The app's owner needs Premium, and other accounts must be added under **Users Management**.
-
-With OAuth, `artist top` and the TUI aren't available, and `queue remove` needs `--transport connect`. If both logins exist, the web session login is used.
+This login uses unofficial APIs that Spotify can change; if commands start failing, sign in again.
 
 ```sh
 spotplay auth status    # Show the saved login (offline)
@@ -58,7 +52,7 @@ spotplay playlist add PLAYLIST_ID spotify:track:3n3Ppam7vgaVa1iaRUc9Lp
 spotplay --json playlist list
 ```
 
-`track info` looks up to 50 tracks at once; with the web session login it also shows their play counts. `artist top` lists the tracks on an artist's Popular list with play counts and needs the web session login, because Spotify no longer offers artist top tracks to OAuth apps. `search --type podcast` (or `show`) finds podcasts and `--type episode` their episodes; `podcast episodes` lists a podcast's episodes, newest first. `play --context` starts a track and carries on with the rest of its album, playlist or artist. `queue remove` takes tracks out of the upcoming queue, including those coming up from the album or playlist that's playing; the Web API can't do this, so with OAuth it needs `--transport connect`.
+`track info` looks up to 50 tracks at once, with their play counts. `artist top` lists the tracks on an artist's Popular list with play counts. `search --type podcast` (or `show`) finds podcasts and `--type episode` their episodes; `podcast episodes` lists a podcast's episodes, newest first. `play --context` starts a track and carries on with the rest of its album, playlist or artist. `queue remove` takes tracks out of the upcoming queue, including those coming up from the album or playlist that's playing.
 
 Run `spotplay help` to list commands, or `spotplay help playlist items` for a specific command. Global flags work before or after the command, and command flags can appear before or after positional arguments. Use `--` before arguments that start with a dash. Run `spotplay completion --help` for shell completion setup.
 
@@ -66,7 +60,7 @@ If Spotify rate-limits you (HTTP 429), spotplay remembers the cooldown across ru
 
 ## TUI
 
-`spotplay tui` shows what's playing with its cover art and the queue, and lets you search, browse and control playback from the keyboard. It needs the web session login. Press `?` for keys.
+`spotplay tui` shows what's playing with its cover art and the queue, and lets you search, browse and control playback from the keyboard. Press `?` for keys.
 
 - Playing a song from an album, playlist or artist carries on with the rest of it.
 - The queue includes songs coming up from the album or playlist, and you can remove those too.
@@ -80,17 +74,12 @@ Settings are resolved in the order **flag > environment variable > settings file
 
 | Flag / settings key | Environment variable | Default |
 | --- | --- | --- |
-| `--auth-mode` / `auth-mode` | `SPOTPLAY_AUTH_MODE` | `cookies`; or `oauth` |
-| `--client-id` / `client-id` | `SPOTPLAY_CLIENT_ID` | Prompted during OAuth login |
-| `--transport` / `transport` | `SPOTPLAY_TRANSPORT` | `auto`; or `web`, `connect` |
 | `--json` / `json` | `SPOTPLAY_JSON` | `false` |
 | `--wait` / `wait` | `SPOTPLAY_WAIT` | `false` |
 | `tui --theme` / `theme` | `SPOTPLAY_THEME` | `auto`; or `gruvbox-dark`, `gruvbox-light` |
 | `tui --image-protocol` / `image-protocol` | `SPOTPLAY_IMAGE_PROTOCOL` | `auto`; or `kitty`, `iterm2`, `none` |
 | | `SPOTPLAY_SP_DC` / `SPOTPLAY_COOKIE_FILE` | Cookie for non-interactive sign-in |
 | | `SPOTPLAY_NO_BROWSER_IMPORT=1` | Skip the Chrome cookie import offer |
-
-`--transport auto` picks the right Spotify backend for your login. With OAuth, `--transport connect` sends playback commands through Spotify Connect, as the web session login always does.
 
 ## Development
 

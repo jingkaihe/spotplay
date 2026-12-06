@@ -25,18 +25,7 @@ func TestAuthDispatchCLI(t *testing.T) {
 	}{
 		{[]string{"auth"}, "sp_dc cookie configured"},
 		{[]string{"auth", "login"}, "sp_dc cookie configured"},
-		{[]string{"auth", "--mode", "cookies"}, "sp_dc cookie configured"},
-		{[]string{"auth", "login", "--mode", "cookies"}, "sp_dc cookie configured"},
-		{[]string{"auth", "--mode", "oauth"}, "SPOTPLAY_CLIENT_ID"},
-		{[]string{"auth", "login", "--mode", "oauth"}, "SPOTPLAY_CLIENT_ID"},
-		{[]string{"--auth-mode=oauth", "auth", "login"}, "SPOTPLAY_CLIENT_ID"},
-		{[]string{"auth", "login", "--auth-mode=oauth"}, "SPOTPLAY_CLIENT_ID"},
-		{[]string{"--auth-mode=oauth", "auth", "--mode=cookies"}, "sp_dc cookie configured"},
-		{[]string{"--auth-mode=oauth", "auth", "login", "--mode=cookies"}, "sp_dc cookie configured"},
-		{[]string{"auth", "--mode", "spdc"}, "auth --mode must be cookies or oauth"},
 		{[]string{"auth", "login", "status"}, "unknown command"},
-		{[]string{"auth", "--browser", "chrome"}, "unknown flag"},
-		{[]string{"auth", "--profile", "Default"}, "unknown flag"},
 		{[]string{"search", "help"}, "not signed in"},
 	} {
 		err := Run(context.Background(), tc.args, Streams{Out: io.Discard, Err: io.Discard})
@@ -54,7 +43,7 @@ func TestHelpAndStatus(t *testing.T) {
 		{nil, "Available Commands"},
 		{[]string{"--help"}, "--config"},
 		{[]string{"--help"}, "--version"},
-		{[]string{"help", "auth"}, "http://127.0.0.1:43821/callback"},
+		{[]string{"help", "auth"}, "SPOTPLAY_COOKIE_FILE"},
 		{[]string{"help", "version"}, "Print the version"},
 		{[]string{"version", "--help"}, "Print the version"},
 		{[]string{"library"}, "contains"},
@@ -64,8 +53,8 @@ func TestHelpAndStatus(t *testing.T) {
 		{[]string{"auth", "status", "--json"}, `"configured":false`},
 		{[]string{"auth", "status"}, "Credential source: not configured"},
 		{[]string{"auth", "logout"}, "Signed out"},
-		{[]string{"help", "auth"}, "cookies by default"},
-		{[]string{"help", "auth", "login"}, "--mode"},
+		{[]string{"help", "auth"}, "sp_dc cookie"},
+		{[]string{"help", "auth", "login"}, "Google Chrome"},
 		{nil, "Control playback interactively"},
 		{[]string{"help", "tui"}, "--theme"},
 		{[]string{"tui", "--help"}, "--image-protocol"},
@@ -77,18 +66,11 @@ func TestHelpAndStatus(t *testing.T) {
 	}
 }
 
-func TestTUINeedsCookieLogin(t *testing.T) {
+func TestTUINeedsLogin(t *testing.T) {
 	testutil.Home(t)
 	testutil.NoHTTP(t)
 	err := Run(context.Background(), []string{"tui"}, Streams{Out: io.Discard, Err: io.Discard})
-	assert.ErrorContains(t, err, "needs the web session login")
-
-	config, err := os.UserConfigDir()
-	require.NoError(t, err)
-	writeAuthStatusFixture(t, filepath.Join(config, "spotplay", "oauth.json"),
-		`{"client_id":"fixture","access_token":"a","refresh_token":"r","expires_at":"2030-01-01T00:00:00Z"}`)
-	err = Run(context.Background(), []string{"tui"}, Streams{Out: io.Discard, Err: io.Discard})
-	assert.ErrorContains(t, err, "--mode cookies", "OAuth alone isn't enough")
+	assert.ErrorContains(t, err, "run 'spotplay auth'")
 }
 
 func TestTUIChecksSettingsAndTerminal(t *testing.T) {
@@ -126,8 +108,8 @@ func TestHelpAndCompletionIgnoreConfig(t *testing.T) {
 	testutil.NoHTTP(t)
 	t.Setenv("SPOTPLAY_CONFIG", "missing.toml")
 	for _, tc := range []struct{ command, want string }{
-		{"auth help", "cookies by default"},
-		{"auth login --help", "--mode"},
+		{"auth help", "sp_dc cookie"},
+		{"auth login --help", "Google Chrome"},
 		{"library --help", "contains"},
 		{"help playlist items", "spotplay playlist items PLAYLIST"},
 		{"queue add --help", "--device"},

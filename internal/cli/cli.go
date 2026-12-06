@@ -69,7 +69,7 @@ func runSpotifyRequest(cmd *cobra.Command, r commands.Request) error {
 	if err != nil {
 		return err
 	}
-	data, err := spotify.Execute(cmd.Context(), r, settings.Transport, settings.Wait, cmd.ErrOrStderr())
+	data, err := spotify.Execute(cmd.Context(), r, settings.Wait, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}

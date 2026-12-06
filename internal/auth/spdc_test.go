@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -99,10 +100,9 @@ func TestSPDCLoginExchange(t *testing.T) {
 	tok, err := spdcToken(ctx, transport)
 	require.NoError(t, err)
 	require.Equal(t, "fixture-access", tok)
-	// A rejected cookie must be reported without leaking the value.
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.NotContains(t, string(data), "oauth", "credential not stored as sp_dc JSON")
+	assert.Contains(t, string(data), `"sp_dc":"fixture-cookie"`, "credential not stored as sp_dc JSON")
 }
 
 func TestSPDCFailures(t *testing.T) {
@@ -127,9 +127,30 @@ func TestSPDCStoragePrivacy(t *testing.T) {
 	require.Error(t, err, "accepted readable-by-others credential")
 }
 
-func TestSPDCTokenSourceFallback(t *testing.T) {
+func TestLogout(t *testing.T) {
+	path := spdcTestHome(t)
+	var out bytes.Buffer
+	require.NoError(t, Logout(&out), "nothing to remove")
+	assert.Contains(t, out.String(), "Signed out locally")
+	_, err := os.Stat(filepath.Dir(path))
+	require.ErrorIs(t, err, os.ErrNotExist, "logout created the config directory")
+
+	cred := spdcCredential{SPDC: "c", AccessToken: "t", ExpiresAt: time.Now().Add(time.Hour)}
+	require.NoError(t, spdcStore(cred))
+	other := filepath.Join(filepath.Dir(path), "config.toml")
+	require.NoError(t, os.WriteFile(other, []byte("json = true\n"), 0600))
+	require.NoError(t, Logout(io.Discard))
+	_, err = os.Lstat(path)
+	require.ErrorIs(t, err, os.ErrNotExist, "credential not removed")
+	_, err = os.Stat(other)
+	require.NoError(t, err, "logout removed an unrelated file")
+}
+
+func TestTokenNeedsLogin(t *testing.T) {
 	spdcTestHome(t)
-	// No sp_dc credential: falls back to OAuth's missing-credential error.
-	_, _, err := TokenSource(context.Background())
+	// Login cookies in the environment are only read by 'spotplay auth'.
+	t.Setenv("SPOTPLAY_SP_DC", "fixture-cookie")
+	_, err := Token(context.Background())
 	require.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorContains(t, err, "not signed in")
 }

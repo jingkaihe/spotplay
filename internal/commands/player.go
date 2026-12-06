@@ -53,8 +53,7 @@ func newQueueRemoveCommand(run requestRunner) *cobra.Command {
 		return Request{Method: http.MethodDelete, Path: "/me/player/queue", Query: q, View: "mutation"}, nil
 	})
 	cmd.Long = "Remove every upcoming occurrence of up to 50 tracks or episodes from the active " +
-		"device's queue, including tracks coming up from the album or playlist that is playing. " +
-		"Needs the cookie sign-in (or --transport connect): the Web API can't remove queue items."
+		"device's queue, including tracks coming up from the album or playlist that is playing."
 	return cmd
 }
 

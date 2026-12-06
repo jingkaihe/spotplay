@@ -128,8 +128,8 @@ func (c *pfClient) query(ctx context.Context, op string, variables any, sha stri
 	return data, nil
 }
 
-// callCatalog routes a catalog request through pathfinder when the token is
-// an sp_dc web-player token, which api.spotify.com/v1 rejects by design.
+// callCatalog serves a catalog request through pathfinder, the web player's
+// GraphQL gateway. Web-player tokens are rejected by api.spotify.com/v1.
 func callCatalog(ctx context.Context, client *http.Client, token string, r commands.Request) ([]byte, error) {
 	c := newPFClientWith(token, client)
 	switch {
@@ -166,7 +166,7 @@ func callCatalog(ctx context.Context, client *http.Client, token string, r comma
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.Path, "/playlists/") && strings.HasSuffix(r.Path, "/items"):
 		return c.playlistRemove(ctx, r)
 	}
-	return nil, fmt.Errorf("catalog command %s %s has no sp_dc backend", r.Method, r.Path)
+	return nil, fmt.Errorf("catalog command %s %s is not supported", r.Method, r.Path)
 }
 
 func newPFClientWith(token string, client *http.Client) *pfClient {

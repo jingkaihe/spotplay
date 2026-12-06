@@ -30,7 +30,8 @@ func BodyURIs(body any, field string) []string {
 	return nil
 }
 
-// Request describes a Spotify Web API call and how to display its response.
+// Request describes a Spotify operation in Web API terms, which the backends
+// translate, and how to display its response.
 type Request struct {
 	Method, Path, View string
 	Query              url.Values

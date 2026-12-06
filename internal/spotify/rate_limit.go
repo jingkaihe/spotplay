@@ -60,7 +60,7 @@ func parseRateLimit(value string, now time.Time) *rateLimitError {
 	return &rateLimitError{until: until, seconds: secondsLeft(until, now), estimated: estimated}
 }
 
-// A 429 does not identify its scope, so Web API and Connect commands share the
+// A 429 does not identify its scope, so catalog and Connect commands share the
 // same cooldown directory. Separate markers keep concurrent processes from
 // overwriting a longer deadline with a shorter one.
 func cooldownDir(create bool) (string, error) {
@@ -164,7 +164,7 @@ func checkCooldown(ctx context.Context, wait bool, notices io.Writer) error {
 		now := time.Now()
 		until, err := ActiveCooldown(now)
 		if err != nil {
-			return fmt.Errorf("reading local Web API cooldown: %w", err)
+			return fmt.Errorf("reading local API cooldown: %w", err)
 		}
 		if !until.After(now) {
 			return nil

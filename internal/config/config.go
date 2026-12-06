@@ -15,31 +15,20 @@ import (
 
 type Settings struct {
 	// Path is the selected settings file, even when the default doesn't exist yet.
-	Path      string
-	JSON      bool
-	Wait      bool
-	Transport string
-	ClientID  string
-	AuthMode  string
+	Path string
+	JSON bool
+	Wait bool
 	// Theme and ImageProtocol configure 'spotplay tui', which validates them,
 	// so a bad TUI setting never breaks other commands.
 	Theme         string
 	ImageProtocol string
 }
 
-const (
-	AuthModeCookies = "cookies"
-	AuthModeOAuth   = "oauth"
-)
-
 // Register adds the shared settings flags to the root command's persistent flag set.
 func Register(flags *pflag.FlagSet) {
 	flags.String("config", "", "path to a TOML or YAML settings file")
 	flags.Bool("json", false, "print JSON instead of text")
 	flags.Bool("wait", false, "wait for the API cooldown on reads")
-	flags.String("transport", "auto", "auto, web or connect")
-	flags.String("client-id", "", "Spotify OAuth app client ID")
-	flags.String("auth-mode", AuthModeCookies, "cookies or oauth")
 }
 
 // RegisterTUI adds the TUI settings flags to the tui command's flag set.
@@ -49,7 +38,7 @@ func RegisterTUI(flags *pflag.FlagSet) {
 }
 
 // Load resolves flags over environment variables over saved settings over defaults.
-// It does not write settings or access OAuth credentials.
+// It does not write settings or access credentials.
 func Load(flags *pflag.FlagSet) (Settings, error) {
 	v := viper.New()
 	v.SetEnvPrefix("SPOTPLAY")
@@ -65,28 +54,14 @@ func Load(flags *pflag.FlagSet) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
-	settings := Settings{
-		Path:      path,
-		JSON:      v.GetBool("json"),
-		Wait:      v.GetBool("wait"),
-		Transport: v.GetString("transport"),
-		ClientID:  v.GetString("client-id"),
-		AuthMode:  v.GetString("auth-mode"),
+	return Settings{
+		Path: path,
+		JSON: v.GetBool("json"),
+		Wait: v.GetBool("wait"),
 
 		Theme:         v.GetString("theme"),
 		ImageProtocol: v.GetString("image-protocol"),
-	}
-	switch settings.Transport {
-	case "auto", "web", "connect":
-	default:
-		return Settings{}, errors.New("transport must be auto, web, or connect")
-	}
-	switch settings.AuthMode {
-	case AuthModeCookies, AuthModeOAuth:
-	default:
-		return Settings{}, errors.New("auth-mode must be cookies or oauth")
-	}
-	return settings, nil
+	}, nil
 }
 
 func readSettings(v *viper.Viper) (string, error) {
@@ -107,15 +82,8 @@ func readSettings(v *viper.Viper) (string, error) {
 		base = filepath.Join(home, ".config")
 	}
 	path := filepath.Join(base, "spotplay", "config.toml")
-	if err := readFile(v, path); !errors.Is(err, os.ErrNotExist) {
+	if err := readFile(v, path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return path, err
-	}
-	// A relative XDG_CONFIG_HOME can make the old OS directory unavailable.
-	if dir, err := os.UserConfigDir(); err == nil {
-		legacy := filepath.Join(dir, "spotplay", "config.yaml")
-		if err := readFile(v, legacy); !errors.Is(err, os.ErrNotExist) {
-			return legacy, err
-		}
 	}
 	return path, nil
 }

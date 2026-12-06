@@ -27,7 +27,7 @@ func authStatusOutput(t *testing.T, jsonMode bool) string {
 	var out strings.Builder
 	require.NoError(t, authStatus(&out, jsonMode))
 	text := out.String()
-	for _, private := range []string{"canary-", "browser-", os.Getenv("HOME")} {
+	for _, private := range []string{"canary-", os.Getenv("HOME")} {
 		require.NotContains(t, text, private, "status disclosed private fixture data")
 	}
 	return text
@@ -101,24 +101,6 @@ func TestAuthStatusMissing(t *testing.T) {
 	}
 }
 
-func TestAuthStatusCredential(t *testing.T) {
-	authStatusTestHome(t)
-	t.Setenv("SPOTPLAY_ACCESS_TOKEN", "canary-override")
-	config, err := os.UserConfigDir()
-	require.NoError(t, err)
-	path := filepath.Join(config, "spotplay", "oauth.json")
-	writeAuthStatusFixture(t, path, "canary-broken-json")
-	checkAuthStatus(t, statusExpectation{source: "OAuth", issue: "Saved OAuth credential is unreadable or invalid."})
-
-	// An expired access token is still a configured OAuth credential. Status
-	// must report the cached expiry, not refresh the token or expose its fields.
-	writeAuthStatusFixture(t, path, `{
-		"client_id":"canary-client", "access_token":"canary-access",
-		"refresh_token":"canary-refresh", "expires_at":"2020-09-13T13:26:40+01:00"
-	}`)
-	checkAuthStatus(t, statusExpectation{source: "OAuth", configured: true, expiry: "2020-09-13T12:26:40Z"})
-}
-
 func TestAuthStatusCooldown(t *testing.T) {
 	authStatusTestHome(t)
 	cache, err := os.UserCacheDir()
@@ -153,6 +135,10 @@ func TestAuthStatusSPDC(t *testing.T) {
 	path := filepath.Join(config, "spotplay", "sp_dc.json")
 	writeAuthStatusFixture(t, path, `{"sp_dc":"canary-cookie","access_token":"canary-access","expires_at":"2030-01-01T00:00:00Z"}`)
 	checkAuthStatus(t, statusExpectation{source: "sp_dc", configured: true, expiry: "2030-01-01T00:00:00Z"})
+	// An expired access token is still a configured credential. Status must
+	// report the cached expiry, not refresh the token or expose its fields.
+	writeAuthStatusFixture(t, path, `{"sp_dc":"canary-cookie","access_token":"canary-access","expires_at":"2020-09-13T13:26:40+01:00"}`)
+	checkAuthStatus(t, statusExpectation{source: "sp_dc", configured: true, expiry: "2020-09-13T12:26:40Z"})
 	writeAuthStatusFixture(t, path, "canary-broken")
 	checkAuthStatus(t, statusExpectation{source: "sp_dc", issue: "Saved sp_dc credential is unreadable or invalid."})
 }

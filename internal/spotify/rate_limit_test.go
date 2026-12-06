@@ -5,7 +5,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -48,14 +47,9 @@ func TestRetryAfter(t *testing.T) {
 func TestRateLimitAcrossCommands(t *testing.T) {
 	testutil.Home(t)
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	send := func(context.Context, commands.Request) ([]byte, error) {
 		calls.Add(1)
-		w.Header().Set("Retry-After", "30")
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	defer srv.Close()
-	send := func(ctx context.Context, r commands.Request) ([]byte, error) {
-		return callAPI(ctx, spotifyHTTP(), srv.URL, "dummy", r)
+		return nil, parseRateLimit("30", time.Now())
 	}
 	cases := []struct{ method, path, wantError string }{
 		{http.MethodGet, "/me/tracks", "retry after 30"},
@@ -188,17 +182,14 @@ func TestExecuteCooldownBeforeAuthentication(t *testing.T) {
 	testutil.NoHTTP(t)
 	now := time.Now()
 	require.NoError(t, saveCooldown(now.Add(time.Minute), now))
-	// No OAuth store exists: the cooldown must be checked before resolving a token.
-	for _, tc := range []struct {
-		transport string
-		request   commands.Request
-	}{
-		{"auto", commands.Request{Method: http.MethodGet, Path: "/me/tracks"}},
-		{"connect", commands.Request{Method: http.MethodGet, Path: "/me/player/devices"}},
-		{"web", commands.Request{Method: http.MethodPost, Path: "/me/player/next"}},
+	// No credential exists: the cooldown must be checked before resolving a token.
+	for _, r := range []commands.Request{
+		{Method: http.MethodGet, Path: "/me/tracks"},
+		{Method: http.MethodGet, Path: "/me/player/devices"},
+		{Method: http.MethodPost, Path: "/me/player/next"},
 	} {
-		_, err := Execute(t.Context(), tc.request, tc.transport, false, io.Discard)
-		assert.ErrorContains(t, err, "no request sent", "%s %s", tc.transport, tc.request.Path)
+		_, err := Execute(t.Context(), r, false, io.Discard)
+		assert.ErrorContains(t, err, "no request sent", "%s %s", r.Method, r.Path)
 	}
 }
 

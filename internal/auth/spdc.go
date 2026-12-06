@@ -304,7 +304,7 @@ func spdcToken(ctx context.Context, transport http.RoundTripper) (string, error)
 	}
 	cred, err := spdcLoad()
 	if errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return "", fmt.Errorf("not signed in; run 'spotplay auth': %w", os.ErrNotExist)
 	}
 	if err != nil {
 		return "", err
@@ -336,7 +336,7 @@ func spdcStore(cred spdcCredential) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	if err := oauthCheckDir(dir); err != nil {
+	if err := checkConfigDir(dir); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, ".sp_dc-*")
@@ -362,13 +362,40 @@ func spdcStore(cred spdcCredential) error {
 	return os.Rename(f.Name(), path)
 }
 
+// Logout deletes the saved sp_dc credential.
+func Logout(out io.Writer) error {
+	path, err := spdcPath()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	_, err = fmt.Fprintln(out, "Signed out locally.")
+	return err
+}
+
+func checkConfigDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("Spotify sp_dc: config path is not a directory")
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0 {
+		return errors.New("Spotify sp_dc: config directory is writable by other users")
+	}
+	return nil
+}
+
 func spdcLoad() (spdcCredential, error) {
 	var cred spdcCredential
 	path, err := spdcPath()
 	if err != nil {
 		return cred, err
 	}
-	if err := oauthCheckDir(filepath.Dir(path)); err != nil {
+	if err := checkConfigDir(filepath.Dir(path)); err != nil {
 		return cred, err
 	}
 	info, err := os.Lstat(path)
@@ -405,17 +432,10 @@ func spdcSecretPreview() string {
 	return hex.EncodeToString(sum[:4])
 }
 
-// TokenSource returns the access token and whether it came from an sp_dc
-// credential. Catalog routing depends on the source: web-player tokens are
-// rejected by api.spotify.com/v1 and must use the pathfinder gateway.
-func TokenSource(ctx context.Context) (bool, string, error) {
-	if tok, err := spdcToken(ctx, nil); err == nil {
-		return true, tok, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, "", err
-	}
-	tok, err := oauthTokenWith(ctx, nil)
-	return false, tok, err
+// Token returns the web-player access token for the saved sp_dc credential,
+// refreshing it when it is about to expire.
+func Token(ctx context.Context) (string, error) {
+	return spdcToken(ctx, nil)
 }
 
 // SPDCConfigured reports whether an sp_dc credential is stored and readable.

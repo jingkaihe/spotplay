@@ -12,7 +12,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"spotplay/internal/auth"
-	"spotplay/internal/config"
 )
 
 // spdcSteps explains where to find the sp_dc cookie. The login prompt and
@@ -27,24 +26,17 @@ const spdcStorage = `spotplay saves only the cookie value, readable only by you,
 ~/Library/Application Support/spotplay/sp_dc.json on macOS or
 $XDG_CONFIG_HOME/spotplay/sp_dc.json on Linux.`
 
-const setupInstructions = `Create a Web API app at https://developer.spotify.com/dashboard and register
-the exact redirect URI http://127.0.0.1:43821/callback. Copy its Client ID,
-not its client secret.`
-
 const authHelp = `Sign in or manage local credentials. Without a subcommand, auth signs in
-using the configured mode (cookies by default).
+with the sp_dc cookie of your Spotify web session. On macOS it first offers to
+import the cookie from Google Chrome.
 
 ` + spdcSteps + `
 
 ` + spdcStorage + `
 
-` + setupInstructions + `
-
-Run 'spotplay auth --mode cookies' to sign in with the sp_dc cookie. Spotify
-verifies it before it is saved. For OAuth, run 'spotplay auth --mode oauth' or
-set SPOTPLAY_AUTH_MODE=oauth to make it the default. To revoke sp_dc, sign out
-of open.spotify.com in your browser; to revoke OAuth, remove the app from your
-Spotify account settings.`
+Spotify verifies the cookie before it is saved. For scripts, set SPOTPLAY_SP_DC
+or SPOTPLAY_COOKIE_FILE instead of pasting it. To revoke the session, sign out
+of open.spotify.com in your browser.`
 
 func newAuthCommand(streams Streams) *cobra.Command {
 	cmd := newLoginCommand("auth", "Sign in or manage local credentials", streams)
@@ -81,32 +73,14 @@ func newAuthCommand(streams Streams) *cobra.Command {
 }
 
 func newLoginCommand(use, short string, streams Streams) *cobra.Command {
-	var mode string
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:   use,
 		Short: short,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			settings, err := loadSettings(cmd)
-			if err != nil {
-				return err
-			}
-			selected := settings.AuthMode
-			if cmd.Flags().Changed("mode") {
-				selected = mode
-			}
-			switch selected {
-			case config.AuthModeCookies:
-				return cookieLogin(cmd.Context(), streams)
-			case config.AuthModeOAuth:
-				return oauthLogin(cmd.Context(), streams, settings)
-			default:
-				return errors.New("auth --mode must be cookies or oauth")
-			}
+			return cookieLogin(cmd.Context(), streams)
 		},
 	}
-	cmd.Flags().StringVar(&mode, "mode", "", "login mode: cookies or oauth (overrides --auth-mode)")
-	return cmd
 }
 
 func cookieLogin(ctx context.Context, streams Streams) error {
@@ -207,13 +181,6 @@ func promptConfirm(ctx context.Context, terminal io.Reader) (bool, error) {
 			return false, nil
 		}
 	}
-}
-func oauthLogin(ctx context.Context, streams Streams, settings config.Settings) error {
-	clientID, err := resolveClientID(ctx, streams, settings)
-	if err != nil {
-		return err
-	}
-	return auth.Login(ctx, streams.Out, clientID)
 }
 
 // promptSecret reads one line; the value is a long-lived cookie, so nothing is
