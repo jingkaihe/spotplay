@@ -14,6 +14,29 @@ import (
 	"time"
 )
 
+func profileNew(r *os.Root) (string, error) {
+	name := "browser-" + profileID()
+	if err := r.Mkdir(name, 0700); err != nil {
+		return "", err
+	}
+	if err := r.WriteFile(filepath.Join(name, profileMarker), []byte(name), 0600); err != nil {
+		return "", errors.Join(err, r.RemoveAll(name))
+	}
+	return name, nil
+}
+
+// Write an old-format fixture. Production code can read these but no longer creates them.
+func storeCookieToken(path string, cached cookieCache) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(cached)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0600)
+}
+
 func profileTestSession(token string) webSession {
 	anonymous := false
 	return webSession{Token: token, Anonymous: &anonymous, Expiry: time.Now().Add(time.Hour).UnixMilli()}
@@ -62,7 +85,7 @@ func profileTestPreference(t *testing.T, browser string) profilePreference {
 
 func TestLegacyChromiumLogout(t *testing.T) {
 	privateTestHome(t)
-	forbidLoginIO(t)
+	forbidLoginHTTP(t)
 	p := profileTestPreference(t, "chromium")
 	cache, err := cookieCachePath()
 	if err != nil {
@@ -88,7 +111,9 @@ func TestProfileDispatch(t *testing.T) {
 		{"--browser=safari"},
 		{"--browser=chromium"},
 		{"--interactive", "--browser=chromium"},
-		{"--browser=chrome", "--mode=oauth"},
+		{"--profile=../invalid", "--mode=oauth"},
+		{"--mode=cookies", "--profile=Default"},
+		{"--interactive"},
 		{"--interactive", "--mode=oauth"},
 		{"--other"},
 		{"login", "--browser=chrome"},
@@ -96,13 +121,13 @@ func TestProfileDispatch(t *testing.T) {
 		{"--mode=cookies", "login"},
 		{"unexpected"},
 	} {
-		if err := authRunWith(ctx, args, io.Discard, authLogins{}); err == nil {
+		if err := authRun(ctx, args, io.Discard); err == nil {
 			t.Errorf("accepted args %q", args)
 		}
 	}
 	var out bytes.Buffer
 	for _, args := range [][]string{{"help"}, {"--help"}, {"-h"}, {"logout"}} {
-		if err := authRunWith(ctx, args, &out, authLogins{}); err != nil {
+		if err := authRun(ctx, args, &out); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,146 +145,57 @@ func TestProfileDispatch(t *testing.T) {
 	profileTestMissing(t, filepath.Dir(cache))
 }
 
-func TestProfileModeLifecycle(t *testing.T) {
+func TestOAuthReplacesLegacySessionOnlyAfterSuccess(t *testing.T) {
 	privateTestHome(t)
-	ctx := context.Background()
-	dir := profileTestDir(t)
-	settings := filepath.Join(dir, profileSettings)
-	var out bytes.Buffer
-	var browserUsed, profileUsed, returnToken string
-	var browserErr error
-	signIn := func(_ context.Context, browser, path string, _ io.Writer) (webSession, error) {
-		if filepath.Dir(path) != dir || !profileGeneration.MatchString(filepath.Base(path)) {
-			t.Fatal("unexpected profile location")
-		}
-		entries, err := os.ReadDir(path)
-		if err != nil || len(entries) != 1 || entries[0].Name() != profileMarker {
-			t.Fatal("sign-in profile was not fresh")
-		}
-		profileTestFile(t, filepath.Join(path, "browser-data"), []byte("fixture"))
-		browserUsed, profileUsed = browser, path
-		return profileTestSession(returnToken), browserErr
-	}
-	oauthFailure := false
-	oauthCalls := 0
-	login := func(context.Context, io.Writer) error {
-		oauthCalls++
-		if oauthFailure {
-			return errors.New("fixture login failed")
-		}
-		return oauthStore(oauthCredential{ClientID: "fixture", AccessToken: "fixture-access", RefreshToken: "fixture-refresh", ExpiresAt: time.Now().Add(time.Hour)})
-	}
-	run := func(args ...string) error {
-		return authRunWith(ctx, args, &out, authLogins{profile: signIn, oauth: login})
-	}
-	checkToken := func(want string) {
-		t.Helper()
-		tok, configured, err := profileCookieToken(ctx)
-		if err != nil || !configured || tok != want {
-			t.Fatalf("unexpected cached result (configured %t, err %v)", configured, err)
-		}
-	}
-	returnToken = "fixture-first"
-	if err := run("--interactive"); err != nil {
-		t.Fatal(err)
-	}
-	if browserUsed != "chrome" || oauthCalls != 0 {
-		t.Fatal("interactive login did not select Chrome cookies")
-	}
-	first := profileUsed
-	checkToken(returnToken)
-	t.Setenv("SPOTPLAY_ACCESS_TOKEN", "explicit-fixture")
-	if tok, err := accessToken(ctx); err != nil || tok != "explicit-fixture" {
-		t.Fatal("explicit environment credential did not override the saved profile")
-	}
-	t.Setenv("SPOTPLAY_ACCESS_TOKEN", "")
-	for _, p := range []string{dir, first, settings} {
-		st, err := os.Stat(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !profilePrivate(st) {
-			t.Fatal("public profile or settings")
-		}
-	}
-	before, err := os.Stat(settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(settings)
-	if err != nil || bytes.Contains(b, []byte(returnToken)) {
-		t.Fatal("could not read token-free preference")
-	}
-	// Interrupted sign-in, anonymous/invalid session and OAuth denial leave the
-	// previous generation and cached account usable.
-	browserErr = context.Canceled
-	if err := run("--interactive"); !errors.Is(err, context.Canceled) {
-		t.Fatal("cancellation not propagated")
-	}
-	profileTestMissing(t, profileUsed)
-	browserErr = nil
-	returnToken = ""
-	if err := run("--interactive"); err == nil {
-		t.Fatal("accepted invalid session")
-	}
-	profileTestMissing(t, profileUsed)
-	oauthFailure = true
-	if err := run("--mode=oauth"); err == nil {
-		t.Fatal("OAuth login error discarded")
-	}
-	oauthFailure = false
-	checkToken("fixture-first")
-	returnToken = "fixture-second"
-	if err := run("--mode", "cookies", "--browser", "chrome", "--interactive"); err != nil {
-		t.Fatal(err)
-	}
-	second := profileUsed
-	if first == second || browserUsed != "chrome" {
-		t.Fatal("relogin did not switch to a fresh Chrome profile")
-	}
-	profileTestMissing(t, first)
-	checkToken(returnToken)
-	after, err := os.Stat(settings)
-	if err != nil || os.SameFile(before, after) {
-		t.Fatal("preference not atomically replaced")
-	}
+	old := profileTestPreference(t, "chrome")
 	cache, err := cookieCachePath()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := run("login"); err != nil {
+	session := profileTestSession("legacy-token")
+	if err := storeCookieToken(cache, cookieCache{Key: old.key(), Session: session}); err != nil {
 		t.Fatal(err)
 	}
-	profileTestMissing(t, second)
+
+	ctx := context.Background()
+	denied := errors.New("authorization denied")
+	denyLogin := func(context.Context, io.Writer) error { return denied }
+	if err := selectOAuth(ctx, io.Discard, denyLogin); !errors.Is(err, denied) {
+		t.Fatalf("failed login: %v", err)
+	}
+	if got, err := accessToken(ctx); err != nil || got != session.Token {
+		t.Fatal("failed login changed the selected account")
+	}
+	completeLogin := func(context.Context, io.Writer) error {
+		return oauthStore(oauthCredential{
+			ClientID:     "fixture",
+			AccessToken:  "oauth-token",
+			RefreshToken: "refresh",
+			ExpiresAt:    time.Now().Add(time.Hour),
+		})
+	}
+	if err := selectOAuth(ctx, io.Discard, completeLogin); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := accessToken(ctx); err != nil || got != "oauth-token" {
+		t.Fatalf("OAuth session not selected: %v", err)
+	}
+	profileTestMissing(t, filepath.Join(profileTestDir(t), old.Generation))
 	profileTestMissing(t, cache)
-	if tok, ok, err := profileCookieToken(ctx); tok != "" || ok || err != nil {
-		t.Fatal("login alias did not select OAuth")
-	}
-	if _, err := oauthLoad(); err != nil {
-		t.Fatal(err)
-	}
-	if err := run("--mode=oauth"); err != nil || oauthCalls != 3 {
-		t.Fatalf("explicit OAuth selection: %v", err)
-	}
-	if err := run("--browser=chrome", "--interactive"); err != nil {
-		t.Fatal(err)
-	}
-	checkToken(returnToken)
-	sibling := filepath.Join(dir, "unrelated.json")
-	profileTestFile(t, sibling, []byte("keep"))
-	for range 2 {
-		if err := run("logout"); err != nil {
-			t.Fatal(err)
+}
+
+func TestChromeProfileSelectsOAuth(t *testing.T) {
+	privateTestHome(t)
+	t.Setenv("SPOTPLAY_CLIENT_ID", "")
+	for _, args := range [][]string{
+		{"--browser", "chrome", "--profile", "Default"},
+		{"--profile", "Profile 1"},
+		{"--mode", "oauth", "--browser", "chrome"},
+	} {
+		err := authRun(context.Background(), args, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "SPOTPLAY_CLIENT_ID") {
+			t.Errorf("%v: expected OAuth client ID instructions, got %v", args, err)
 		}
-	}
-	for _, p := range []string{profileUsed, settings, cache, filepath.Join(dir, "oauth.json")} {
-		profileTestMissing(t, p)
-	}
-	if _, err := os.Stat(sibling); err != nil {
-		t.Fatal("logout removed unrelated config")
-	}
-	if strings.Contains(out.String(), "fixture-") {
-		t.Fatal("credential leaked in output")
 	}
 }
 
@@ -337,43 +273,6 @@ func TestProfileUntrustedPreferences(t *testing.T) {
 	}
 }
 
-func TestProfileFailedPreferenceCommit(t *testing.T) {
-	privateTestHome(t)
-	dir := profileTestDir(t)
-	cache, err := cookieCachePath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	previous := cookieCache{Key: "previous-key", Session: profileTestSession("fixture-previous")}
-	if err := storeCookieToken(cache, previous); err != nil {
-		t.Fatal(err)
-	}
-	var created string
-	signIn := func(_ context.Context, _ string, path string, _ io.Writer) (webSession, error) {
-		created = path
-		// A failed settings commit must not displace the previously cached token.
-		if err := os.Mkdir(filepath.Join(dir, profileSettings), 0700); err != nil {
-			t.Fatal(err)
-		}
-		return profileTestSession("fixture"), nil
-	}
-	ctx := context.Background()
-	err = authRunWith(ctx, []string{"--interactive"}, io.Discard, authLogins{profile: signIn})
-	if err == nil || created == "" {
-		t.Fatal("expected settings commit failure")
-	}
-	profileTestMissing(t, created)
-	if token, err := cachedSession(ctx, previous.Key); err != nil || token != previous.Session.Token {
-		t.Fatal("failed sign-in displaced the previous session")
-	}
-	if err := profileLogout(io.Discard); err == nil {
-		t.Fatal("logout accepted settings directory")
-	}
-	if st, err := os.Stat(filepath.Join(dir, profileSettings)); err != nil || !st.IsDir() {
-		t.Fatal("removed directory instead of settings file")
-	}
-}
-
 func TestProfileSymlinkParents(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires unprivileged symlinks")
@@ -396,7 +295,7 @@ func TestProfileSymlinkParents(t *testing.T) {
 	for _, file := range []string{"oauth.json", profileSettings, filepath.Base(cache)} {
 		profileTestFile(t, filepath.Join(outside, file), []byte("keep"))
 	}
-	if err := authRunWith(context.Background(), nil, io.Discard, authLogins{}); err == nil {
+	if err := authRun(context.Background(), nil, io.Discard); err == nil {
 		t.Fatal("followed symlink to sign in")
 	}
 	if err := profileLogout(io.Discard); err == nil {

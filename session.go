@@ -21,9 +21,20 @@ type cookieCache struct {
 	Session webSession
 }
 
+// Old installations can keep using a matching token until it expires.
+// Cookie sessions are read-only: new logins use OAuth.
+type webSession struct {
+	Token     string `json:"accessToken"`
+	Expiry    int64  `json:"accessTokenExpirationTimestampMs"`
+	Anonymous *bool  `json:"isAnonymous"`
+}
+
+func (s webSession) usable(at time.Time) bool {
+	return s.Token != "" && s.Expiry > at.UnixMilli() && s.Anonymous != nil && !*s.Anonymous
+}
+
 var errNoCachedSession = errors.New("no usable cached spotplay session; " +
-	"standard Chrome Local State doesn't contain sp_dc; use 'spotplay auth --mode oauth', " +
-	"or explicitly opt into dedicated Chrome login via 'spotplay auth --interactive'")
+	"for a fresh login use 'spotplay auth --mode oauth' (see 'spotplay help auth')")
 
 func cookieCachePath() (string, error) {
 	d, err := os.UserCacheDir()
@@ -72,34 +83,6 @@ func readPrivate(path string, max int64) ([]byte, error) {
 	return b, err
 }
 
-func storeCookieToken(path string, c cookieCache) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	st, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if !st.IsDir() || (runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0) {
-		return errors.New("session cache requires a private directory")
-	}
-	f, err := os.CreateTemp(dir, ".session-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(c)
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(f.Name(), path)
-}
-
 func validCookieValue(cookie string) bool {
 	if cookie == "" || len(cookie) > 4096 {
 		return false
@@ -146,31 +129,6 @@ func readCachedSession(path, key string) (string, error) {
 		return "", errNoCachedSession
 	}
 	return c.Session.Token, nil
-}
-
-// Only auth --interactive can mint a token from an explicit cookie. Keep it
-// keyed to that cookie, without changing the configured login preference.
-func cacheExplicitCookie(ctx context.Context, cookie string, mint cookieMint) error {
-	path, err := profileCachePath()
-	if err != nil {
-		return err
-	}
-	key := cookieKey(cookie)
-	_, err = readCachedSession(path, key)
-	if !errors.Is(err, errNoCachedSession) {
-		return err // A cache hit, or a cache we cannot safely use.
-	}
-	session, err := mint(ctx, cookie)
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if !session.cacheable() {
-		return errors.New("Chrome did not return a usable signed-in Spotify session")
-	}
-	return storeCookieToken(path, cookieCache{Key: key, Session: session})
 }
 
 func explicitCookie() (string, error) {

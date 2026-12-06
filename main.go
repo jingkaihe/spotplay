@@ -27,23 +27,20 @@ Then:       spotplay devices
 `
 
 const authHelp = `Authentication:
-  auth                                  Check for a reusable spotplay Chrome session
-  auth --mode cookies --browser chrome  Same as above (no browser is opened)
-  auth --interactive                    Explicit opt-in to dedicated Chrome sign-in
-  auth --mode oauth                     Sign in using OAuth with PKCE
-  auth status                           Show local credential and rate-limit status, offline
-  auth logout                           Delete local spotplay credentials and profile
+  auth --browser chrome --profile Default  Open Spotify's OAuth consent page in this Chrome profile
+  auth --mode oauth                        Print the OAuth URL to open yourself
+  auth                                     Check a legacy spotplay web-session cache (offline)
+  auth status                              Show credential source, expiry and cooldown (offline)
+  auth logout                              Delete spotplay's local credentials and legacy profiles
 
-Default cookie mode reads spotplay's cache, not your personal Chrome profile.
-When it expires, choose OAuth or explicitly run auth --interactive to sign in.
-To bring your own sp_dc instead, set SPOTPLAY_COOKIE_FILE or SPOTPLAY_SP_DC.
-To use OAuth instead:
+For OAuth:
   1. Create a Web API app at https://developer.spotify.com/dashboard.
   2. Register this exact redirect URI: http://127.0.0.1:43821/callback
   3. Unset SPOTPLAY_SP_DC, SPOTPLAY_COOKIE_FILE and SPOTPLAY_ACCESS_TOKEN.
-  4. Run SPOTPLAY_CLIENT_ID=YOUR_CLIENT_ID spotplay auth --mode oauth and open the
-     printed Spotify URL on this computer. No client secret is needed.
-SPOTPLAY_ACCESS_TOKEN can also supply a pre-authorized OAuth bearer token.`
+  4. Set SPOTPLAY_CLIENT_ID to your app's Client ID. No client secret is needed.
+
+--profile selects a browser window for OAuth. Spotplay does not import Chrome
+cookies, and cannot renew sessions cached by the retired cookie login flow.`
 
 type request struct {
 	Method, Path, View string

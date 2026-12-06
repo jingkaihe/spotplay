@@ -28,76 +28,40 @@ func privateTestHome(t *testing.T) {
 		t.Setenv(k, "")
 	}
 }
+
 func TestWebSessionPolicy(t *testing.T) {
 	now := time.Now()
+	later := now.Add(time.Hour).UnixMilli()
 	yes, no := true, false
-	for _, s := range []webSession{{"abc", now.Add(time.Hour).UnixMilli(), nil}, {"abc", now.Add(time.Hour).UnixMilli(), &yes}, {"", now.Add(time.Hour).UnixMilli(), &no}, {"abc", now.UnixMilli(), &no}} {
+	for _, s := range []webSession{
+		{Token: "abc", Expiry: later},
+		{Token: "abc", Expiry: later, Anonymous: &yes},
+		{Expiry: later, Anonymous: &no},
+		{Token: "abc", Expiry: now.UnixMilli(), Anonymous: &no},
+	} {
 		if s.usable(now) {
 			t.Fatal("accepted an unusable session")
 		}
 	}
-	for u, want := range map[string]bool{"https://open.spotify.com/api/token?version=1": true, "https://open.spotify.com/get_access_token": true, "https://open.spotify.com.other.example/api/token": false, "http://open.spotify.com/api/token": false, "https://open.spotify.com/fake": false, "https://open.spotify.com@other.example/api/token": false} {
-		if tokenResponse(u) != want {
-			t.Errorf("tokenResponse(%s) != %v", u, want)
-		}
-	}
-}
-func TestCookieCacheAndLogout(t *testing.T) {
-	privateTestHome(t)
-	ctx := context.Background()
-	calls := 0
-	logins := authLogins{
-		cookie: func(_ context.Context, cookie string) (webSession, error) {
-			calls++
-			if cookie != "session-A" && cookie != "session-B" {
-				t.Fatal("unexpected cookie passed to temporary Chrome login")
-			}
-			return profileTestSession("derived"), nil
-		},
-	}
-	var out bytes.Buffer
-	login := func() {
-		t.Helper()
-		if err := authRunWith(ctx, []string{"--interactive"}, &out, logins); err != nil {
-			t.Fatal(err)
-		}
-		if err := authRunWith(ctx, nil, &out, authLogins{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("SPOTPLAY_SP_DC", "session-A")
-	login()
-	file := filepath.Join(t.TempDir(), "cookie")
-	profileTestFile(t, file, []byte("session-B\n"))
-	t.Setenv("SPOTPLAY_SP_DC", "")
-	t.Setenv("SPOTPLAY_COOKIE_FILE", file)
-	login()
-	login() // No second mint for the same cookie.
-	if calls != 2 {
-		t.Fatalf("mint count: %d", calls)
-	}
-	profileTestMissing(t, profileTestDir(t))
-	p, _ := cookieCachePath()
-	b, err := readPrivate(p, 32000)
-	if err != nil || bytes.Contains(b, []byte("session-B")) {
-		t.Fatalf("raw cookie in cache or unsafe cache: %v", err)
-	}
-	if strings.Contains(out.String(), "session-") || strings.Contains(out.String(), "derived") {
-		t.Fatal("credential leaked in output")
-	}
-	got, err := accessToken(ctx)
-	if got != "derived" || err != nil {
-		t.Fatalf("cached env cookie: %v", err)
-	}
-	if err := run(ctx, []string{"auth", "logout"}, &out); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("cached token remains")
-	}
 }
 
-func forbidLoginIO(t *testing.T) {
+func TestLogoutRemovesLegacyCookieCache(t *testing.T) {
+	privateTestHome(t)
+	cache, err := cookieCachePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := cookieCache{Key: "legacy", Session: profileTestSession("test-token")}
+	if err := storeCookieToken(cache, previous); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), []string{"auth", "logout"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	profileTestMissing(t, cache)
+}
+
+func forbidLoginHTTP(t *testing.T) {
 	t.Helper()
 	old := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = old })
@@ -105,14 +69,6 @@ func forbidLoginIO(t *testing.T) {
 		t.Error("offline session selection made an HTTP request")
 		return nil, errors.New("network disabled")
 	})
-	exe := filepath.Join(t.TempDir(), "chrome")
-	t.Setenv("SPOTPLAY_BROWSER", exe)
-	if runtime.GOOS != "windows" {
-		if err := os.WriteFile(exe, []byte("#!/bin/sh\n: > \"$0.started\"\nexit 1\n"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { profileTestMissing(t, exe+".started") })
-	}
 }
 
 func expectCredentialUnchanged(t *testing.T, path string) {
@@ -149,7 +105,7 @@ func checkOfflineCookieMiss(t *testing.T) {
 
 func TestOfflineCookieSelection(t *testing.T) {
 	privateTestHome(t)
-	forbidLoginIO(t)
+	forbidLoginHTTP(t)
 	cache, err := cookieCachePath()
 	if err != nil {
 		t.Fatal(err)

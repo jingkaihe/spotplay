@@ -13,20 +13,18 @@ go build -o spotplay .
 
 Alternatively, `go install .` installs `spotplay` in your Go bin directory. The examples below use the local binary.
 
-## Quickstart: reuse a saved Chrome session
+## Sign in using your existing Spotify login in Chrome
 
-If you already signed in with spotplay:
+After the [one-time Spotify app setup](#oauth-app-setup), run:
 
 ```sh
-./spotplay auth status                 # Local only; shows source, expiry and cooldown
-./spotplay auth                        # Check for a usable spotplay Chrome session
-./spotplay --transport connect devices # Read the private Connect cluster
-./spotplay status                      # Same transport in cookie mode
+SPOTPLAY_CLIENT_ID='your-client-id' ./spotplay auth --browser chrome --profile Default
+./spotplay devices
 ```
 
-These commands don’t launch Chrome, use CDP, install an extension, or read your personal Chrome cookie database. They read **spotplay’s own cached session**. Chrome’s `Local State` file does not contain a plaintext `sp_dc`. Spotplay does not decrypt cookies or retrieve the browser’s encryption key.
+This opens Spotify’s **OAuth consent page** in the selected Chrome profile. If Spotify recognizes your existing login, approve access without signing in again. Spotplay receives an authorization code, not the browser’s `sp_dc` cookie. For a different profile directory, use e.g. `--profile 'Profile 1'`. To open the link yourself instead, use `auth --mode oauth`.
 
-On a fresh installation or after the cookie-derived session expires, use [OAuth](#sign-in-with-oauth-instead) to sign in without CDP. The prior dedicated Google Chrome flow remains an explicit opt-in: `./spotplay auth --interactive`. Only that option uses browser automation; it never opens your everyday Chrome profile. Set `SPOTPLAY_BROWSER` if the Google Chrome executable is not detected.
+Spotplay does not use Chrome DevTools Protocol (CDP), read Chrome’s cookie database, decrypt cookies, or install a browser extension. Existing spotplay web sessions from older releases remain usable until their cached access token expires. `./spotplay auth` checks that legacy cache offline; `./spotplay auth status` reports the selected credential source.
 
 ### Which protocol does a command use?
 
@@ -50,7 +48,7 @@ Login and request quotas are separate. A successful login followed by HTTP 429 m
 
 After a 429, spotplay records Spotify’s `Retry-After` deadline (or uses 30 seconds if no usable header is supplied). Until then, even a command on another transport such as `devices` fails locally without sending another request. The deadline survives process exits and rebuilds; no token or cookie is stored with it. If Spotify issues another 429 after the deadline, the new deadline applies. Don’t run a retry loop. If cookie-mode requests are persistently rate limited even after waiting, OAuth with your own developer app is the supported integration and is also subject to quota.
 
-## Sign in with OAuth instead
+## OAuth app setup
 
 1. Open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), choose **Create app**, enter a name and description, and select **Web API**. A personal development-mode app currently requires a Premium app owner. If using another Spotify account to test, add it in the app’s **Users Management** settings.
 2. Under **Redirect URIs**, add and **save this exact value**: `http://127.0.0.1:43821/callback`. Use the numeric loopback address, not `localhost`. Copy the app’s **Client ID** from Settings; you do **not** need the client secret.
@@ -65,20 +63,9 @@ After a 429, spotplay records Spotify’s `Retry-After` deadline (or uses 30 sec
 
 `./spotplay auth login` remains a backward-compatible alias for `./spotplay auth --mode oauth`. OAuth credentials are stored in `spotplay/oauth.json` under the OS user config directory, with owner-only permissions on Unix.
 
-### Existing tokens and external cookies
+### Existing credentials
 
-For API commands, `SPOTPLAY_ACCESS_TOKEN` takes precedence over all other credentials. If it is unset, an explicitly supplied `sp_dc` cookie (`SPOTPLAY_SP_DC` or `SPOTPLAY_COOKIE_FILE`) overrides the active sign-in mode. Unset these overrides to use the account selected by `spotplay auth`.
-
-If you already have your own `sp_dc` value, point `SPOTPLAY_COOKIE_FILE` at a private file containing only that value (mode `0600` on Unix), or set `SPOTPLAY_SP_DC` at a hidden prompt in Bash or Zsh:
-
-```sh
-printf 'Spotify sp_dc (hidden): '; IFS= read -rs SPOTPLAY_SP_DC; printf '\n'
-export SPOTPLAY_SP_DC
-./spotplay auth --interactive   # Explicit opt-in to exchange the supplied cookie in Chrome
-./spotplay devices
-```
-
-Set only one cookie variable. Treat the value like a password. With an external cookie, only `auth --interactive` obtains a new token in an isolated, disposable Chrome profile, not your personal profile or spotplay’s persistent sign-in profile.
+For API commands, `SPOTPLAY_ACCESS_TOKEN` takes precedence and must be an already-authorized bearer token. For compatibility with older versions, `SPOTPLAY_SP_DC` or `SPOTPLAY_COOKIE_FILE` can still select a matching, unexpired spotplay cache entry. Neither can create or renew a session. Unset all three overrides to use the saved OAuth account.
 
 ### Sign out
 
@@ -124,4 +111,3 @@ go vet ./...
 ```
 
 The tests use synthetic credentials and local fixtures; no Spotify account, Chrome installation, or network access is needed once Go modules are downloaded.
-To also run the optional browser smoke test, install Google Chrome and run `SPOTPLAY_TEST_BROWSER=1 go test -run TestBrowserCookieFixture .`. It uses only a local fixture and a disposable test profile, not your personal or persistent sign-in profile.

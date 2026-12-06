@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,11 +57,50 @@ func oauthTestForm(t *testing.T, r *http.Request) url.Values {
 	return r.PostForm
 }
 
+func oauthTestLoginParameters(t *testing.T, raw, redirect string) (state, challenge string) {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	state, challenge = q.Get("state"), q.Get("code_challenge")
+	const scopes = "user-read-playback-state user-modify-playback-state user-read-currently-playing " +
+		"user-library-read user-library-modify user-follow-read user-follow-modify " +
+		"playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private"
+	want := url.Values{
+		"client_id":             {"test-app"},
+		"response_type":         {"code"},
+		"redirect_uri":          {redirect},
+		"scope":                 {scopes},
+		"state":                 {state},
+		"code_challenge_method": {"S256"},
+		"code_challenge":        {challenge},
+	}
+	if raw != "https://accounts.spotify.com/authorize?"+want.Encode() || challenge == "" {
+		t.Fatal("invalid authorization URL")
+	}
+	if decoded, err := base64.RawURLEncoding.DecodeString(state); err != nil || len(decoded) < 16 {
+		t.Fatal("invalid state")
+	}
+	return state, challenge
+}
+
 // Bind an ephemeral loopback port to allow parallel CLI processes without
 // borrowing the user's fixed port. The logical Host and redirect URI stay real.
 func TestOAuthLoginPKCE(t *testing.T) {
-	for _, denied := range []bool{false, true} {
-		t.Run(fmt.Sprintf("denied=%t", denied), func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		chrome     bool
+		launchFail bool
+		denied     bool
+	}{
+		{name: "print only"},
+		{name: "authorization denied", denied: true},
+		{name: "open in Chrome", chrome: true},
+		{name: "manual fallback", chrome: true, launchFail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			path := oauthTestHome(t)
 			t.Setenv("SPOTPLAY_CLIENT_ID", "test-app")
 			var addr, challenge, output string
@@ -95,48 +133,58 @@ func TestOAuthLoginPKCE(t *testing.T) {
 					t.Fatalf("unexpected callback response, HTTP %d", resp.StatusCode)
 				}
 			}
-			out := oauthTestOutput(func(s string) {
-				output += s
-				if s == "Logged in to Spotify.\n" {
-					if _, err := os.Stat(path); err != nil {
-						t.Fatal("confirmed login before saving credential")
-					}
-					return
-				}
-				if addr == "" {
-					t.Fatal("printed before binding")
-				}
-				_, raw, ok := strings.Cut(s, "https://")
-				if !ok {
-					t.Fatal("no HTTPS login URL")
-				}
-				u, err := url.Parse("https://" + strings.TrimSpace(raw))
-				if err != nil {
-					t.Fatal(err)
-				}
-				q := u.Query()
-				state := q.Get("state")
-				challenge = q.Get("code_challenge")
-				if u.Host != "accounts.spotify.com" || u.Path != "/authorize" || q.Get("client_id") != "test-app" || q.Get("response_type") != "code" || q.Get("redirect_uri") != redirect || q.Get("code_challenge_method") != "S256" || challenge == "" || q.Has("code_verifier") {
-					t.Fatal("invalid authorization URL")
-				}
-				if rawState, err := base64.RawURLEncoding.DecodeString(state); err != nil || len(rawState) < 16 {
-					t.Fatal("invalid state")
-				}
-				for _, scope := range strings.Fields("user-read-playback-state user-modify-playback-state user-read-currently-playing user-library-read user-library-modify user-follow-read user-follow-modify playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private") {
-					if !slices.Contains(strings.Fields(q.Get("scope")), scope) {
-						t.Errorf("missing scope %q", scope)
-					}
-				}
+			visit := func(raw string) {
+				t.Helper()
+				var state string
+				state, challenge = oauthTestLoginParameters(t, raw, redirect)
 				// Invalid callbacks cannot end the login, even when they carry an error.
 				callback("error=secret-denial", 400)
 				callback("error=secret-denial&state=wrong", 400)
 				callback("state="+state+"&state=wrong&code=secret-forged", 400)
 				callback("state="+state+"x&code=secret-forged", 400)
-				if denied {
+				if tc.denied {
 					callback("state="+state+"&error=secret-denial&code=secret-code", 400)
 				} else {
 					callback("state="+state+"&code=secret-code", 200)
+				}
+			}
+			var printedURL string
+			var opened bool
+			var openURL func(string) error // nil models the print-only login
+			if tc.chrome {
+				openURL = func(raw string) error {
+					if opened || printedURL == "" || raw != printedURL {
+						t.Fatal("expected to open exactly the URL already printed, once")
+					}
+					opened = true
+					if tc.launchFail {
+						return errors.New("secret launcher diagnostic: " + raw)
+					}
+					visit(raw)
+					return nil
+				}
+			}
+			out := oauthTestOutput(func(s string) {
+				output += s
+				switch s {
+				case "Logged in to Spotify.\n":
+					if _, err := os.Stat(path); err != nil {
+						t.Fatal("confirmed login before saving credential")
+					}
+				case "Could not open Google Chrome. Open the URL above manually.\n":
+					if !tc.launchFail || !opened {
+						t.Fatal("unexpected launch failure")
+					}
+					visit(printedURL)
+				default:
+					raw, ok := strings.CutPrefix(s, "Open this URL to log in to Spotify:\n")
+					if !ok || addr == "" || printedURL != "" {
+						t.Fatal("expected one login link after binding")
+					}
+					printedURL = strings.TrimSuffix(raw, "\n")
+					if !tc.chrome {
+						visit(printedURL)
+					}
 				}
 			})
 			exchanges := 0
@@ -156,11 +204,14 @@ func TestOAuthLoginPKCE(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			err := oauthLoginWith(ctx, out, listen, transport)
+			err := oauthLoginWith(ctx, out, listen, transport, openURL)
+			if opened != tc.chrome {
+				t.Fatal("unexpected opener invocation count")
+			}
 			if strings.Contains(output, "secret") {
 				t.Fatal("secret in CLI output")
 			}
-			if denied {
+			if tc.denied {
 				if err == nil || strings.Contains(err.Error(), "secret") || exchanges != 0 {
 					t.Fatal("invalid denial handling")
 				}
@@ -202,19 +253,31 @@ func TestOAuthLoginUnavailableAndCanceled(t *testing.T) {
 		t.Fatal("missing client ID not diagnosed")
 	}
 	t.Setenv("SPOTPLAY_CLIENT_ID", "test-app")
-	if err := oauthLoginWith(ctx, &out, func(string, string) (net.Listener, error) { return nil, errors.New("port in use") }, nil); err == nil || out.Len() != 0 {
+	noOpen := func(string) error {
+		t.Fatal("attempted a launch without a usable login URL")
+		return nil
+	}
+	busy := func(string, string) (net.Listener, error) { return nil, errors.New("port in use") }
+	if err := oauthLoginWith(ctx, &out, busy, nil, noOpen); err == nil || out.Len() != 0 {
 		t.Fatal("printed URL without listener")
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	var addr string
-	err := oauthLoginWith(ctx, oauthTestOutput(func(string) { cancel() }), func(string, string) (net.Listener, error) {
+	listen := func(string, string) (net.Listener, error) {
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err == nil {
 			addr = ln.Addr().String()
 		}
 		return ln, err
-	}, nil)
+	}
+	r, w := io.Pipe()
+	r.Close()
+	defer w.Close()
+	if err := oauthLoginWith(ctx, w, listen, nil, noOpen); err == nil || !strings.Contains(err.Error(), "print login URL") {
+		t.Fatal("failed to diagnose an unwritable output")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	err := oauthLoginWith(ctx, oauthTestOutput(func(string) { cancel() }), listen, nil, noOpen)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("login cancellation: %v", err)
 	}

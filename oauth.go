@@ -47,10 +47,13 @@ func oauthRandom() string {
 }
 
 func oauthLogin(ctx context.Context, out io.Writer) error {
-	return oauthLoginWith(ctx, out, net.Listen, nil)
+	return oauthLoginWith(ctx, out, net.Listen, nil, nil)
 }
 
-func oauthLoginWith(ctx context.Context, out io.Writer, listen func(string, string) (net.Listener, error), transport http.RoundTripper) error {
+func oauthLoginWith(
+	ctx context.Context, out io.Writer, listen func(string, string) (net.Listener, error),
+	transport http.RoundTripper, openURL func(string) error,
+) error {
 	clientID := strings.TrimSpace(os.Getenv("SPOTPLAY_CLIENT_ID"))
 	if clientID == "" {
 		return errors.New("Spotify OAuth: set SPOTPLAY_CLIENT_ID before logging in")
@@ -76,7 +79,7 @@ func oauthLoginWith(ctx context.Context, out io.Writer, listen func(string, stri
 	if err != nil {
 		return fmt.Errorf("Spotify OAuth: cannot listen on %s: %w", oauthAddr, err)
 	}
-	code, err := oauthWaitForCode(ctx, ln, out, oauthAuthorizeURL+"?"+query.Encode(), state)
+	code, err := oauthWaitForCode(ctx, ln, out, oauthAuthorizeURL+"?"+query.Encode(), state, openURL)
 	if err != nil {
 		return err
 	}
@@ -98,7 +101,9 @@ func oauthLoginWith(ctx context.Context, out io.Writer, listen func(string, stri
 	return nil
 }
 
-func oauthWaitForCode(ctx context.Context, ln net.Listener, out io.Writer, loginURL, state string) (string, error) {
+func oauthWaitForCode(
+	ctx context.Context, ln net.Listener, out io.Writer, loginURL, state string, openURL func(string) error,
+) (string, error) {
 	// Bad requests (including a forged denial) must not consume the real callback.
 	result := make(chan string, 1)
 	var once sync.Once
@@ -149,6 +154,17 @@ func oauthWaitForCode(ctx context.Context, ln net.Listener, out io.Writer, login
 	}()
 	if _, err := fmt.Fprintf(out, "Open this URL to log in to Spotify:\n%s\n", loginURL); err != nil {
 		return "", errors.New("Spotify OAuth: could not print login URL")
+	}
+	if openURL != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if err := openURL(loginURL); err != nil {
+			// A launch error may contain arguments. Keep the URL usable without echoing the error.
+			if _, err := fmt.Fprintln(out, "Could not open Google Chrome. Open the URL above manually."); err != nil {
+				return "", errors.New("Spotify OAuth: could not print manual login instructions")
+			}
+		}
 	}
 	select {
 	case <-ctx.Done():

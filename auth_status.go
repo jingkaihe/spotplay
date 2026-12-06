@@ -69,7 +69,7 @@ func inspectLocalAuth() localAuthStatus {
 			return s
 		}
 		if owned, err := profileOwned(r, p.Generation); err != nil || !owned {
-			s.Issue = "Dedicated browser profile is missing or unsafe; run 'spotplay auth' to sign in again."
+			s.Issue = "Dedicated browser profile is missing or unsafe; use 'spotplay auth --mode oauth' to sign in again."
 			return s
 		}
 		s.Configured = true

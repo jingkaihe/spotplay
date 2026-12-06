@@ -16,7 +16,7 @@ import (
 func authStatusTestHome(t *testing.T) {
 	t.Helper()
 	privateTestHome(t) // isolates and checks both OS credential directories
-	forbidLoginIO(t)
+	forbidLoginHTTP(t)
 }
 
 func authStatusOutput(t *testing.T, jsonMode bool) string {
@@ -26,7 +26,7 @@ func authStatusOutput(t *testing.T, jsonMode bool) string {
 		t.Fatal(err)
 	}
 	text := out.String()
-	for _, private := range []string{"canary-", "browser-", os.Getenv("HOME"), os.Getenv("SPOTPLAY_BROWSER")} {
+	for _, private := range []string{"canary-", "browser-", os.Getenv("HOME")} {
 		if strings.Contains(text, private) {
 			t.Fatal("status disclosed private fixture data")
 		}
