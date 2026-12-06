@@ -94,16 +94,9 @@ Settings are resolved in the order **flag > environment variable > settings file
 
 ## Development
 
-The CLI uses Cobra for commands, flags, help, and completion, and Viper for settings resolution. The TUI uses Bubble Tea.
-
-Use [mise](https://mise.jdx.dev/) to install the pinned toolchain, then run the checks:
-
 ```sh
 mise trust && mise install && mise run deps
-mise run check            # format check, race tests, vet, module verification, build
-mise exec -- go install . # install spotplay from source
+mise run check
 ```
 
-Tests run offline and don't need a Spotify account. CI runs `mise run check` on Linux and macOS for every push.
-
-To release, set the new version in `VERSION.txt`, commit and push, then run `mise run release`. It tags and pushes the commit; GitHub Actions tests the tag and publishes the release with [GoReleaser](https://goreleaser.com/), then the script updates the Homebrew formula. `mise run snapshot` builds the archives into `dist/` without publishing.
+See [AGENTS.md](AGENTS.md) for the layout, conventions and release steps.
