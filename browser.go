@@ -19,7 +19,7 @@ import (
 )
 
 const playerOrigin = "https://open.spotify.com/"
-const cookieHint = "run 'spotplay auth' to sign in again, or refresh your explicitly supplied sp_dc cookie; OAuth is available via 'spotplay auth --mode oauth'"
+const cookieHint = "run 'spotplay auth --interactive' to sign in again, or use 'spotplay auth --mode oauth'"
 
 type webSession struct {
 	Token     string `json:"accessToken"`
@@ -39,7 +39,7 @@ func tokenResponse(rawURL string) bool {
 // Let the normal Spotify page perform sign-in in a fresh, temporary profile.
 // Only consume Spotify's own web-session response, not arbitrary request headers.
 func browserSession(parent context.Context, cookie string) (webSession, error) {
-	return runBrowserSession(parent, "", "", cookie, false)
+	return runBrowserSession(parent, "chrome", "", cookie, false)
 }
 
 func browserSignIn(ctx context.Context, browser, profileDir string, out io.Writer) (webSession, error) {
@@ -49,44 +49,23 @@ func browserSignIn(ctx context.Context, browser, profileDir string, out io.Write
 	return runBrowserSession(ctx, browser, profileDir, "", true)
 }
 
-func browserReuse(ctx context.Context, browser, profileDir string) (webSession, error) {
-	return runBrowserSession(ctx, browser, profileDir, "", false)
-}
-
 func browserPath(name string) (string, error) {
+	if name != "chrome" {
+		return "", errors.New("only Chrome is supported for interactive login")
+	}
 	if path := os.Getenv("SPOTPLAY_BROWSER"); path != "" {
 		return exec.LookPath(path)
 	}
-	// Use the driver's auto-detection for explicitly supplied env/file cookies.
-	if name == "" {
-		return "", nil
-	}
-	var names []string
-	switch name {
-	case "chrome":
-		names = []string{"google-chrome", "google-chrome-stable", "chrome"}
-	case "chromium":
-		names = []string{"chromium", "chromium-browser"}
-	default:
-		return "", fmt.Errorf("unsupported browser %q; choose chrome or chromium", name)
-	}
+	names := []string{"google-chrome", "google-chrome-stable", "chrome"}
 	switch runtime.GOOS {
 	case "darwin":
-		bundle, exe := "Google Chrome", "Google Chrome"
-		if name == "chromium" {
-			bundle, exe = "Chromium", "Chromium"
-		}
 		for _, root := range []string{"/Applications", filepath.Join(os.Getenv("HOME"), "Applications")} {
-			names = append(names, filepath.Join(root, bundle+".app", "Contents", "MacOS", exe))
+			names = append(names, filepath.Join(root, "Google Chrome.app", "Contents", "MacOS", "Google Chrome"))
 		}
 	case "windows":
-		app := filepath.Join("Google", "Chrome")
-		if name == "chromium" {
-			app = "Chromium"
-		}
 		for _, key := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
 			if root := os.Getenv(key); root != "" {
-				names = append(names, filepath.Join(root, app, "Application", "chrome.exe"))
+				names = append(names, filepath.Join(root, "Google", "Chrome", "Application", "chrome.exe"))
 			}
 		}
 	}
@@ -125,9 +104,7 @@ func runBrowserSession(parent context.Context, browser, profileDir, cookie strin
 		}
 	}
 	opts = append(opts, chromedp.Env(env...))
-	if exe != "" {
-		opts = append(opts, chromedp.ExecPath(exe))
-	}
+	opts = append(opts, chromedp.ExecPath(exe))
 	alloc, closeAlloc := chromedp.NewExecAllocator(ctx, opts...)
 	defer closeAlloc()
 	tab, closeTab := chromedp.NewContext(alloc, chromedp.WithErrorf(func(string, ...any) {}))
@@ -170,7 +147,7 @@ func sessionFromPage(tab context.Context, cookie, origin string, matches func(st
 		}
 	})
 	if err != nil {
-		return webSession{}, fmt.Errorf("could not start an isolated Chrome/Chromium; install Chrome or set SPOTPLAY_BROWSER (%w)", err)
+		return webSession{}, fmt.Errorf("could not start an isolated Chrome; install Chrome or set SPOTPLAY_BROWSER (%w)", err)
 	}
 	if _, err := chromedp.Call(tab, network.Enable, network.EnableParams{}); err != nil {
 		return webSession{}, errors.New("could not initialize web session")

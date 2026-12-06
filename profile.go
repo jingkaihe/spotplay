@@ -33,6 +33,7 @@ func (p profilePreference) valid() bool {
 	case "oauth":
 		return p.Browser == "" && p.Generation == ""
 	case "cookies":
+		// Older Chromium settings remain readable for status and safe cleanup.
 		return (p.Browser == "chrome" || p.Browser == "chromium") && profileGeneration.MatchString(p.Generation)
 	}
 	return false
@@ -223,10 +224,6 @@ func profileForgetCache() error {
 // Called after explicit environment credentials. Only fall through to OAuth
 // when configured is false AND err is nil (missing settings or OAuth mode).
 func profileCookieToken(ctx context.Context) (string, bool, error) {
-	return profileCookieTokenWith(ctx, browserReuse)
-}
-
-func profileCookieTokenWith(ctx context.Context, reuse func(context.Context, string, string) (webSession, error)) (string, bool, error) {
 	r, err := profileRoot(false)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil
@@ -239,32 +236,37 @@ func profileCookieTokenWith(ctx context.Context, reuse func(context.Context, str
 	if err != nil || p.Mode != "cookies" {
 		return "", false, err
 	}
-	if err := ctx.Err(); err != nil {
-		return "", true, err
+	if p.Browser != "chrome" {
+		return "", true, fmt.Errorf("legacy Chromium login is not supported: %w", errNoCachedSession)
 	}
 	owned, err := profileOwned(r, p.Generation)
 	if err != nil {
 		return "", true, err
 	}
 	if !owned {
-		return "", true, errors.New("dedicated browser profile is missing or unsafe; run 'spotplay auth' to sign in again")
+		return "", true, fmt.Errorf("dedicated Chrome profile is missing or unsafe: %w", errNoCachedSession)
 	}
-	if _, err := profileCachePath(); err != nil {
-		return "", true, err
-	}
-	token, err := cachedSession(ctx, p.key(), func(ctx context.Context) (webSession, error) {
-		return reuse(ctx, p.Browser, filepath.Join(r.Name(), p.Generation))
-	})
+	token, err := cachedSession(ctx, p.key())
 	return token, true, err
 }
 
 func authRun(ctx context.Context, args []string, out io.Writer) error {
-	return authRunWith(ctx, args, out, browserSignIn, oauthLogin)
+	return authRunWith(ctx, args, out, authLogins{
+		profile: browserSignIn,
+		cookie:  browserSession,
+		oauth:   oauthLogin,
+	})
 }
 
 type profileBrowserSignIn func(context.Context, string, string, io.Writer) (webSession, error)
 
-func authRunWith(ctx context.Context, args []string, out io.Writer, signIn profileBrowserSignIn, login func(context.Context, io.Writer) error) error {
+type authLogins struct {
+	profile profileBrowserSignIn
+	cookie  func(context.Context, string) (webSession, error)
+	oauth   func(context.Context, io.Writer) error
+}
+
+func authRunWith(ctx context.Context, args []string, out io.Writer, logins authLogins) error {
 	if len(args) == 1 {
 		switch args[0] {
 		case "help":
@@ -278,7 +280,8 @@ func authRunWith(ctx context.Context, args []string, out io.Writer, signIn profi
 	flags := flag.NewFlagSet("auth", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	mode := flags.String("mode", "cookies", "cookies or oauth")
-	browser := flags.String("browser", "chrome", "chrome or chromium")
+	browser := flags.String("browser", "chrome", "chrome")
+	interactive := flags.Bool("interactive", false, "allow a dedicated Chrome login")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return help(out, "auth")
@@ -286,25 +289,38 @@ func authRunWith(ctx context.Context, args []string, out io.Writer, signIn profi
 		return err
 	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: spotplay auth [--mode cookies|oauth] [--browser chrome|chromium], or spotplay auth login|logout")
+		return errors.New("usage: spotplay auth [--mode cookies|oauth] [--browser chrome] [--interactive], " +
+			"or spotplay auth status|login|logout")
 	}
 	if *mode != "cookies" && *mode != "oauth" {
 		return errors.New("--mode must be cookies or oauth")
 	}
-	var browserSet bool
+	var cookieFlag string
 	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "browser" {
-			browserSet = true
+		if f.Name == "browser" || f.Name == "interactive" {
+			cookieFlag = f.Name
 		}
 	})
-	if *mode == "oauth" && browserSet {
-		return errors.New("--browser is only available with --mode cookies")
+	if *mode == "oauth" && cookieFlag != "" {
+		return fmt.Errorf("--%s is only available with --mode cookies", cookieFlag)
 	}
-	if *browser != "chrome" && *browser != "chromium" {
-		return errors.New("--browser must be chrome or chromium")
+	if *browser != "chrome" {
+		return errors.New("--browser must be chrome")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if *mode == "cookies" {
+		if !*interactive {
+			return confirmCachedCookie(ctx, out)
+		}
+		cookie, err := explicitCookie()
+		if err != nil {
+			return err
+		}
+		if cookie != "" {
+			return loginExplicitCookie(ctx, cookie, out, logins.cookie)
+		}
 	}
 	r, err := profileRoot(true)
 	if err != nil {
@@ -316,14 +332,14 @@ func authRunWith(ctx context.Context, args []string, out io.Writer, signIn profi
 		return err
 	}
 	if *mode == "oauth" {
-		if err := login(ctx, out); err != nil {
+		if err := logins.oauth(ctx, out); err != nil {
 			return err
 		}
 		if err := profileWrite(r, profilePreference{Mode: "oauth"}); err != nil {
 			return err
 		}
 	} else {
-		if err := profileSignIn(ctx, r, *browser, out, signIn); err != nil {
+		if err := profileSignIn(ctx, r, *browser, out, logins.profile); err != nil {
 			return err
 		}
 	}
@@ -339,6 +355,50 @@ func authRunWith(ctx context.Context, args []string, out io.Writer, signIn profi
 	if *mode == "cookies" {
 		_, err = fmt.Fprintln(out, "Signed in to Spotify using a dedicated "+*browser+" profile.")
 	}
+	return err
+}
+
+func confirmCachedCookie(ctx context.Context, out io.Writer) error {
+	_, configured, err := cookieToken(ctx)
+	if err != nil {
+		return err
+	}
+	if !configured {
+		return errNoCachedSession
+	}
+	_, err = fmt.Fprintln(out, "Using a cached spotplay session (checked offline).")
+	return err
+}
+
+// An explicitly supplied cookie uses a temporary Chrome profile and never
+// replaces the selected login mode or dedicated profile on disk.
+func loginExplicitCookie(ctx context.Context, cookie string, out io.Writer,
+	mint func(context.Context, string) (webSession, error),
+) error {
+	key := cookieKey(cookie)
+	_, err := cachedSession(ctx, key)
+	if errors.Is(err, errNoCachedSession) {
+		path, err := profileCachePath()
+		if err != nil {
+			return err
+		}
+		s, err := mint(ctx, cookie)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !s.usable(time.Now().Add(time.Minute)) {
+			return errors.New("Chrome did not return a usable signed-in Spotify session")
+		}
+		if err := storeCookieToken(path, cookieCache{Key: key, Session: s}); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, "Using a cached spotplay session for the supplied cookie.")
 	return err
 }
 
@@ -365,7 +425,7 @@ func profileSignIn(ctx context.Context, r *os.Root, browser string, out io.Write
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !s.usable(time.Now()) {
+	if !s.usable(time.Now().Add(time.Minute)) {
 		return errors.New("browser did not return a signed-in Spotify session")
 	}
 	p := profilePreference{Mode: "cookies", Browser: browser, Generation: name}

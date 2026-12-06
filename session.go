@@ -21,6 +21,9 @@ type cookieCache struct {
 	Session webSession
 }
 
+var errNoCachedSession = errors.New("no usable cached spotplay session; standard Chrome Local State doesn't contain sp_dc; " +
+	"use 'spotplay auth --mode oauth', or explicitly opt into dedicated Chrome login via 'spotplay auth --interactive'")
+
 func cookieCachePath() (string, error) {
 	d, err := os.UserCacheDir()
 	if err != nil {
@@ -92,39 +95,47 @@ func storeCookieToken(path string, c cookieCache) error {
 	}
 	return os.Rename(f.Name(), path)
 }
-func cookieAccess(ctx context.Context, cookie string, mint func(context.Context, string) (webSession, error)) (string, error) {
-	if cookie == "" || len(cookie) > 4096 || strings.HasPrefix(cookie, "sp_dc=") || (&http.Cookie{Name: "sp_dc", Value: cookie}).Valid() != nil || strings.ContainsAny(cookie, " ,") {
-		return "", errors.New("expected the sp_dc cookie value only, not a Cookie header")
+func validCookieValue(cookie string) bool {
+	if cookie == "" || len(cookie) > 4096 || strings.HasPrefix(cookie, "sp_dc=") || strings.ContainsAny(cookie, " ,") {
+		return false
 	}
-	sum := sha256.Sum256([]byte(cookie))
-	key := hex.EncodeToString(sum[:])
-	return cachedSession(ctx, key, func(ctx context.Context) (webSession, error) { return mint(ctx, cookie) })
+	c := http.Cookie{Name: "sp_dc", Value: cookie}
+	return c.Valid() == nil
 }
 
-func cachedSession(ctx context.Context, key string, mint func(context.Context) (webSession, error)) (string, error) {
-	path, _ := cookieCachePath()
-	if path != "" {
-		if b, err := readPrivate(path, 32<<10); err == nil {
-			var c cookieCache
-			if json.Unmarshal(b, &c) == nil && c.Key == key && c.Session.usable(time.Now().Add(time.Minute)) {
-				return c.Session.Token, nil
-			}
-		}
+func cookieKey(cookie string) string {
+	sum := sha256.Sum256([]byte(cookie))
+	return hex.EncodeToString(sum[:])
+}
+
+// The cache is the only cookie token source during ordinary command execution.
+func cachedSession(ctx context.Context, key string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	s, err := mint(ctx)
+	path, err := profileCachePath()
 	if err != nil {
 		return "", err
 	}
-	if path != "" {
-		_ = storeCookieToken(path, cookieCache{key, s})
+	b, err := readPrivate(path, 32<<10)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", errNoCachedSession
 	}
-	return s.Token, nil
+	if err != nil {
+		return "", err
+	}
+	var c cookieCache
+	if json.Unmarshal(b, &c) != nil || c.Key != key || !c.Session.usable(time.Now().Add(time.Minute)) {
+		return "", errNoCachedSession
+	}
+	return c.Session.Token, nil
 }
-func accessToken(ctx context.Context) (string, error) {
-	if t := os.Getenv("SPOTPLAY_ACCESS_TOKEN"); t != "" {
-		return t, nil
-	}
+
+func explicitCookie() (string, error) {
 	c, file := os.Getenv("SPOTPLAY_SP_DC"), os.Getenv("SPOTPLAY_COOKIE_FILE")
+	if c == "" && file == "" {
+		return "", nil
+	}
 	if c != "" && file != "" {
 		return "", errors.New("set only one of SPOTPLAY_SP_DC and SPOTPLAY_COOKIE_FILE")
 	}
@@ -135,15 +146,34 @@ func accessToken(ctx context.Context) (string, error) {
 		}
 		c = strings.TrimSpace(string(b))
 	}
-	if c != "" || file != "" {
-		return cookieAccess(ctx, c, browserSession)
+	if !validCookieValue(c) {
+		return "", errors.New("expected the sp_dc cookie value only, not a Cookie header")
 	}
-	if t, configured, err := profileCookieToken(ctx); configured || err != nil {
+	return c, nil
+}
+
+func cookieToken(ctx context.Context) (string, bool, error) {
+	cookie, err := explicitCookie()
+	if err != nil {
+		return "", true, err
+	}
+	if cookie != "" {
+		token, err := cachedSession(ctx, cookieKey(cookie))
+		return token, true, err
+	}
+	return profileCookieToken(ctx)
+}
+
+func accessToken(ctx context.Context) (string, error) {
+	if t := os.Getenv("SPOTPLAY_ACCESS_TOKEN"); t != "" {
+		return t, nil
+	}
+	if t, configured, err := cookieToken(ctx); configured || err != nil {
 		return t, err
 	}
 	t, err := oauthToken(ctx)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", errors.New("not signed in: run 'spotplay auth' (cookies) or 'spotplay auth --mode oauth'; see 'spotplay help auth'")
+		return "", fmt.Errorf("not signed in: %w", errNoCachedSession)
 	}
 	return t, err
 }

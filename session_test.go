@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -43,32 +45,48 @@ func TestWebSessionPolicy(t *testing.T) {
 func TestCookieCacheAndLogout(t *testing.T) {
 	privateTestHome(t)
 	ctx := context.Background()
-	n := 0
-	no := false
-	mint := func(_ context.Context, c string) (webSession, error) {
-		n++
-		return webSession{"derived", time.Now().Add(time.Hour).UnixMilli(), &no}, nil
+	calls := 0
+	logins := authLogins{
+		cookie: func(_ context.Context, cookie string) (webSession, error) {
+			calls++
+			if cookie != "session-A" && cookie != "session-B" {
+				t.Fatal("unexpected cookie passed to temporary Chrome login")
+			}
+			return profileTestSession("derived"), nil
+		},
 	}
-	for _, c := range []string{"session-A", "session-A", "session-B"} {
-		got, err := cookieAccess(ctx, c, mint)
-		if err != nil || got != "derived" {
-			t.Fatalf("access: %v", err)
+	var out bytes.Buffer
+	t.Setenv("SPOTPLAY_SP_DC", "session-A")
+	file := filepath.Join(t.TempDir(), "cookie")
+	profileTestFile(t, file, []byte("session-B\n"))
+	for _, useFile := range []bool{false, true, true} {
+		if useFile {
+			t.Setenv("SPOTPLAY_SP_DC", "")
+			t.Setenv("SPOTPLAY_COOKIE_FILE", file)
+		}
+		if err := authRunWith(ctx, []string{"--interactive"}, &out, logins); err != nil {
+			t.Fatal(err)
+		}
+		if err := authRunWith(ctx, nil, &out, authLogins{}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if n != 2 {
-		t.Fatalf("mint count: %d", n)
+	if calls != 2 {
+		t.Fatalf("mint count: %d", calls)
 	}
+	profileTestMissing(t, profileTestDir(t))
 	p, _ := cookieCachePath()
 	b, err := readPrivate(p, 32000)
 	if err != nil || bytes.Contains(b, []byte("session-B")) {
 		t.Fatalf("raw cookie in cache or unsafe cache: %v", err)
 	}
-	t.Setenv("SPOTPLAY_SP_DC", "session-B")
+	if strings.Contains(out.String(), "session-") || strings.Contains(out.String(), "derived") {
+		t.Fatal("credential leaked in output")
+	}
 	got, err := accessToken(ctx)
 	if got != "derived" || err != nil {
 		t.Fatalf("cached env cookie: %v", err)
 	}
-	var out bytes.Buffer
 	if err := run(ctx, []string{"auth", "logout"}, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +94,135 @@ func TestCookieCacheAndLogout(t *testing.T) {
 		t.Fatal("cached token remains")
 	}
 }
+
+func forbidLoginIO(t *testing.T) {
+	t.Helper()
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = oauthTestTransport(func(*http.Request) (*http.Response, error) {
+		t.Error("offline session selection made an HTTP request")
+		return nil, errors.New("network disabled")
+	})
+	exe := filepath.Join(t.TempDir(), "chrome")
+	t.Setenv("SPOTPLAY_BROWSER", exe)
+	if runtime.GOOS != "windows" {
+		if err := os.WriteFile(exe, []byte("#!/bin/sh\n: > \"$0.started\"\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { profileTestMissing(t, exe+".started") })
+	}
+}
+
+func expectCredentialUnchanged(t *testing.T, path string) {
+	t.Helper()
+	before, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		t.Cleanup(func() { profileTestMissing(t, path) })
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		after, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Errorf("offline selection changed %s", filepath.Base(path))
+		}
+	})
+}
+
+func checkOfflineCookieMiss(t *testing.T) {
+	t.Helper()
+	for _, args := range [][]string{
+		{"auth"},
+		{"auth", "--mode", "cookies", "--browser", "chrome"},
+		{"search", "fixture"},
+	} {
+		err := run(context.Background(), args, io.Discard)
+		if !errors.Is(err, errNoCachedSession) {
+			t.Fatalf("%v: expected an offline cache miss, got %v", args, err)
+		}
+	}
+}
+
+func TestOfflineCookieSelection(t *testing.T) {
+	privateTestHome(t)
+	forbidLoginIO(t)
+	cache, err := cookieCachePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkOfflineCookieMiss(t)
+	profileTestMissing(t, profileTestDir(t))
+	profileTestMissing(t, filepath.Dir(cache))
+
+	p := profileTestPreference(t, "chrome")
+	if err := oauthStore(oauthCredential{
+		ClientID:     "fixture-client",
+		AccessToken:  "fixture-oauth",
+		RefreshToken: "fixture-refresh",
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir := profileTestDir(t)
+	expectCredentialUnchanged(t, filepath.Join(dir, profileSettings))
+	expectCredentialUnchanged(t, filepath.Join(dir, "oauth.json"))
+	expectCredentialUnchanged(t, filepath.Join(dir, p.Generation, profileMarker))
+
+	const raw = "fixture-cookie"
+	for _, source := range []string{"profile", "env", "file"} {
+		t.Run(source, func(t *testing.T) {
+			key, otherKey := cookieKey(raw), p.key()
+			switch source {
+			case "profile":
+				key, otherKey = p.key(), cookieKey(raw)
+			case "env":
+				t.Setenv("SPOTPLAY_SP_DC", raw)
+			case "file":
+				file := filepath.Join(t.TempDir(), "cookie")
+				profileTestFile(t, file, []byte(raw+"\n"))
+				t.Setenv("SPOTPLAY_COOKIE_FILE", file)
+				expectCredentialUnchanged(t, file)
+			}
+			for _, state := range []string{"empty", "expired", "mismatched", "usable"} {
+				t.Run(state, func(t *testing.T) {
+					c := cookieCache{Key: key, Session: profileTestSession("fixture-token")}
+					switch state {
+					case "expired":
+						c.Session.Expiry = time.Now().Add(-time.Minute).UnixMilli()
+					case "mismatched":
+						c.Key = otherKey
+					}
+					if state == "empty" {
+						if err := forgetCookieToken(); err != nil {
+							t.Fatal(err)
+						}
+					} else if err := storeCookieToken(cache, c); err != nil {
+						t.Fatal(err)
+					}
+					expectCredentialUnchanged(t, cache)
+					if state != "usable" {
+						checkOfflineCookieMiss(t)
+						return
+					}
+					var out bytes.Buffer
+					if err := run(context.Background(), []string{"auth"}, &out); err != nil {
+						t.Fatal(err)
+					}
+					if !strings.Contains(out.String(), "cached") || strings.Contains(out.String(), "fixture-") {
+						t.Fatal("missing or unsafe cached-session confirmation")
+					}
+					token, err := accessToken(context.Background())
+					if err != nil || token != c.Session.Token {
+						t.Fatal("did not reuse the selected cookie token")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestAuthInput(t *testing.T) {
 	privateTestHome(t)
 	ctx := context.Background()
@@ -86,12 +233,8 @@ func TestAuthInput(t *testing.T) {
 	if err := run(ctx, []string{"help", "auth"}, &out); err != nil || !strings.Contains(out.String(), oauthRedirectURI) {
 		t.Fatalf("help: %v", err)
 	}
-	fn := func(context.Context, string) (webSession, error) {
-		t.Fatal("invalid cookie caused browser launch")
-		return webSession{}, nil
-	}
 	for _, c := range []string{"", "sp_dc=secret", "x; y=z", "a\nb", "a b", strings.Repeat("a", 4097)} {
-		if _, e := cookieAccess(ctx, c, fn); e == nil {
+		if validCookieValue(c) {
 			t.Error("accepted malformed cookie")
 		}
 	}
