@@ -370,6 +370,38 @@ func TestConnectPlayerViews(t *testing.T) {
 	}
 }
 
+func TestConnectPlayerProgress(t *testing.T) {
+	// Spotify reports the position as of the player's timestamp and the
+	// snapshot's own send time; playback advances in between.
+	for _, tc := range []struct {
+		name   string
+		player objectMap
+		want   float64
+	}{
+		{"playing", objectMap{"is_playing": true, "timestamp": "1000", "position_as_of_timestamp": "500"}, 4500},
+		{"double speed", objectMap{"is_playing": true, "timestamp": 1000, "position_as_of_timestamp": 0, "playback_speed": 2.0}, 8000},
+		{"paused", objectMap{"is_paused": true, "timestamp": "1000", "position_as_of_timestamp": "500"}, 500},
+		{"no timestamp", objectMap{"is_playing": true, "position_as_of_timestamp": "500"}, 500},
+		{"clock skew", objectMap{"is_playing": true, "timestamp": "9000", "position_as_of_timestamp": "500"}, 500},
+		{"past the end", objectMap{"is_playing": true, "timestamp": "0", "position_as_of_timestamp": "0", "duration": "3000"}, 3000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.player["track"] = objectMap{"uri": "spotify:track:first"}
+			raw := objectMap{
+				"server_timestamp_ms": "5000",
+				"active_device_id":    "desk",
+				"devices":             objectMap{"desk": objectMap{"name": "Studio"}},
+				"player_state":        tc.player,
+			}
+			data, err := playerSnapshot(raw, "").handle(t.Context(), playerFixtureRequest(t, "status"), nil)
+			require.NoError(t, err)
+			var m objectMap
+			require.NoError(t, json.Unmarshal(data, &m))
+			assert.Equal(t, tc.want, m["progress_ms"])
+		})
+	}
+}
+
 func TestConnectPlayerEmptyViews(t *testing.T) {
 	empty := playerSnapshot(nil, "")
 	for command, want := range map[string]string{

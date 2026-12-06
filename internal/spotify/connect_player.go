@@ -46,16 +46,22 @@ type playerCluster struct {
 	source, active string
 	devices        map[string]objectMap
 	player         objectMap
+	serverTime     int64 // Unix milliseconds when Spotify sent the snapshot.
 }
 
 func playerSnapshot(raw objectMap, source string) playerCluster {
+	serverTime, _ := playerNumber(raw["server_timestamp_ms"])
 	if nested := object(raw["cluster"]); nested != nil {
 		raw = nested
 	}
+	if t, ok := playerNumber(raw["server_timestamp_ms"]); ok {
+		serverTime = t
+	}
 	s := playerCluster{
-		source:  source,
-		devices: make(map[string]objectMap),
-		player:  object(raw["player_state"]),
+		source:     source,
+		devices:    make(map[string]objectMap),
+		player:     object(raw["player_state"]),
+		serverTime: serverTime,
 	}
 	devices := object(raw["devices"])
 	if devices == nil {
@@ -422,13 +428,35 @@ func (s playerCluster) statusView() objectMap {
 	if !ok {
 		shuffle = p["shuffle"] == true
 	}
+	playing := playerIsPlaying(p)
+	item := s.currentItem()
 	position, _ := playerNumber(p["position_as_of_timestamp"], p["position_ms"], p["position"])
+	if playing {
+		position += s.playedSince(p)
+	}
+	if duration, ok := item["duration_ms"].(int64); ok && position > duration {
+		position = duration
+	}
 	return objectMap{
 		"device":        s.deviceView(s.active),
-		"item":          s.currentItem(),
+		"item":          item,
 		"progress_ms":   position,
-		"is_playing":    playerIsPlaying(p),
+		"is_playing":    playing,
 		"shuffle_state": shuffle,
 		"repeat_state":  repeat,
 	}
+}
+
+// playedSince returns how far playback has advanced between the player's
+// last report (position_as_of_timestamp at timestamp) and the snapshot.
+func (s playerCluster) playedSince(p objectMap) int64 {
+	at, ok := playerNumber(p["timestamp"])
+	if !ok || s.serverTime <= at {
+		return 0
+	}
+	speed, ok := p["playback_speed"].(float64)
+	if !ok || speed <= 0 {
+		speed = 1
+	}
+	return int64(float64(s.serverTime-at) * speed)
 }
