@@ -27,7 +27,7 @@ Run `spotplay version` to confirm the install.
 By default spotplay signs in with your Spotify web session, so you don't need a developer account:
 
 1. Sign in to [open.spotify.com](https://open.spotify.com) in your browser.
-2. Run `spotplay auth`.
+2. Run `spotplay auth`, or `spotplay auth login --mode cookies` to select cookie login explicitly.
 
 On macOS with Google Chrome, spotplay offers to import the session cookie for you (macOS may ask for Keychain access). Otherwise, paste the `sp_dc` cookie value from your browser's DevTools (Application → Cookies → `https://open.spotify.com`). For scripts, set `SPOTPLAY_SP_DC` or point `SPOTPLAY_COOKIE_FILE` at a file containing the value.
 
@@ -81,7 +81,7 @@ Settings are resolved in the order **flag > environment variable > settings file
 
 | Flag / settings key | Environment variable | Default |
 | --- | --- | --- |
-| `--auth-mode` / `auth-mode` | `SPOTPLAY_AUTH_MODE` | `spdc`; or `oauth` |
+| `--auth-mode` / `auth-mode` | `SPOTPLAY_AUTH_MODE` | `cookies`; or `oauth` |
 | `--client-id` / `client-id` | `SPOTPLAY_CLIENT_ID` | Prompted during OAuth login |
 | `--transport` / `transport` | `SPOTPLAY_TRANSPORT` | `auto`; or `web`, `connect` |
 | `--json` / `json` | `SPOTPLAY_JSON` | `false` |

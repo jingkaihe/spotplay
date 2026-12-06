@@ -31,8 +31,9 @@ the exact redirect URI http://127.0.0.1:43821/callback. Copy its Client ID,
 not its client secret.`
 
 const authHelp = `Authentication:
-  auth                       Sign in with the sp_dc cookie (default)
+  auth                       Sign in (cookies by default)
   auth login                 Same as auth
+  auth login --mode cookies  Sign in with the sp_dc cookie
   auth login --mode oauth    Sign in with Spotify OAuth (PKCE) instead
   auth status                Show local credentials, expiry and cooldown (offline)
   auth logout                Remove credentials stored by spotplay on this computer
@@ -43,17 +44,17 @@ const authHelp = `Authentication:
 
 ` + setupInstructions + `
 
-Run 'spotplay auth' to paste the sp_dc cookie. It is verified against Spotify
-before it is saved. OAuth remains available with 'spotplay auth --mode oauth';
+Run 'spotplay auth --mode cookies' to sign in with the sp_dc cookie. Spotify
+verifies it before it is saved. For OAuth, run 'spotplay auth --mode oauth' or
 set SPOTPLAY_AUTH_MODE=oauth to make it the default. To revoke sp_dc, sign out
 of open.spotify.com in your browser; to revoke OAuth, remove the app from your
 Spotify account settings.`
 
 func authRun(ctx context.Context, args []string, streams Streams, settings config.Settings) error {
-	if len(args) == 1 {
+	if len(args) > 0 && args[0] == "login" {
+		args = args[1:]
+	} else if len(args) == 1 {
 		switch args[0] {
-		case "login":
-			return login(ctx, streams, settings)
 		case "status":
 			return authStatus(streams.Out, settings.JSON)
 		case "logout":
@@ -61,27 +62,24 @@ func authRun(ctx context.Context, args []string, streams Streams, settings confi
 		}
 	}
 	options := flags.New("auth")
-	mode := options.String("mode", settings.AuthMode, "oauth or spdc")
+	mode := options.String("mode", settings.AuthMode, "cookies or oauth")
 	if err := options.Parse(args); err != nil {
 		return fmt.Errorf("%w; see 'spotplay help auth'", err)
 	}
 	if options.NArg() != 0 {
-		return errors.New("usage: spotplay auth [login [--mode oauth|spdc]|status|logout]")
+		return errors.New("usage: spotplay auth [[login] [--mode cookies|oauth] | status | logout]")
 	}
 	switch *mode {
-	case "spdc", "":
-		return login(ctx, streams, settings)
-	case "oauth":
+	case config.AuthModeCookies:
+		return cookieLogin(ctx, streams)
+	case config.AuthModeOAuth:
 		return oauthLogin(ctx, streams, settings)
 	default:
-		return errors.New("auth --mode must be oauth or spdc")
+		return errors.New("auth --mode must be cookies or oauth")
 	}
 }
 
-func login(ctx context.Context, streams Streams, settings config.Settings) error {
-	if settings.AuthMode == "oauth" {
-		return oauthLogin(ctx, streams, settings)
-	}
+func cookieLogin(ctx context.Context, streams Streams) error {
 	cookie, err := auth.SPDCCookie()
 	if err != nil {
 		return err

@@ -20,8 +20,15 @@ func TestAuthDispatchCLI(t *testing.T) {
 	}{
 		{[]string{"auth"}, "sp_dc cookie configured"},
 		{[]string{"auth", "login"}, "sp_dc cookie configured"},
+		{[]string{"auth", "--mode", "cookies"}, "sp_dc cookie configured"},
+		{[]string{"auth", "login", "--mode", "cookies"}, "sp_dc cookie configured"},
 		{[]string{"auth", "--mode", "oauth"}, "SPOTPLAY_CLIENT_ID"},
-		{[]string{"auth", "--mode", "cookies"}, "oauth or spdc"},
+		{[]string{"auth", "login", "--mode", "oauth"}, "SPOTPLAY_CLIENT_ID"},
+		{[]string{"--auth-mode=oauth", "auth", "login"}, "SPOTPLAY_CLIENT_ID"},
+		{[]string{"--auth-mode=oauth", "auth", "--mode=cookies"}, "sp_dc cookie configured"},
+		{[]string{"--auth-mode=oauth", "auth", "login", "--mode=cookies"}, "sp_dc cookie configured"},
+		{[]string{"auth", "--mode", "spdc"}, "auth --mode must be cookies or oauth"},
+		{[]string{"auth", "login", "status"}, "cookies|oauth"},
 		{[]string{"auth", "--browser", "chrome"}, "unknown flag"},
 		{[]string{"auth", "--profile", "Default"}, "unknown flag"},
 		{[]string{"search", "help"}, "not signed in"},
@@ -49,7 +56,8 @@ func TestHelpAndStatus(t *testing.T) {
 		{[]string{"--json", "auth", "status"}, `"configured":false`},
 		{[]string{"auth", "status"}, "Credential source: not configured"},
 		{[]string{"auth", "logout"}, "Signed out"},
-		{[]string{"help", "auth"}, "sp_dc cookie (default)"},
+		{[]string{"help", "auth"}, "cookies by default"},
+		{[]string{"help", "auth"}, "auth login --mode cookies"},
 	} {
 		var out bytes.Buffer
 		err := Run(context.Background(), tc.args, Streams{Out: &out, Err: io.Discard})

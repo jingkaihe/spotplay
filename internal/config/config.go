@@ -23,6 +23,11 @@ type Settings struct {
 	AuthMode  string
 }
 
+const (
+	AuthModeCookies = "cookies"
+	AuthModeOAuth   = "oauth"
+)
+
 // Register adds global flags before the command is parsed.
 func Register(flags *pflag.FlagSet) {
 	flags.String("config", "", "path to a TOML or YAML settings file")
@@ -30,7 +35,7 @@ func Register(flags *pflag.FlagSet) {
 	flags.Bool("wait", false, "wait for the API cooldown on reads")
 	flags.String("transport", "auto", "auto, web or connect")
 	flags.String("client-id", "", "Spotify OAuth app client ID")
-	flags.String("auth-mode", "", "spdc (default) or oauth")
+	flags.String("auth-mode", AuthModeCookies, "cookies or oauth")
 }
 
 // Load resolves flags over environment variables over saved settings over defaults.
@@ -61,9 +66,9 @@ func Load(flags *pflag.FlagSet) (Settings, error) {
 		return Settings{}, errors.New("transport must be auto, web, or connect")
 	}
 	switch settings.AuthMode {
-	case "", "spdc", "oauth":
+	case AuthModeCookies, AuthModeOAuth:
 	default:
-		return Settings{}, errors.New("auth-mode must be spdc or oauth")
+		return Settings{}, errors.New("auth-mode must be cookies or oauth")
 	}
 	return settings, nil
 }
