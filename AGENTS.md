@@ -19,7 +19,7 @@ Set up once with `mise trust && mise install && mise run deps`. Keep the Go vers
 - `internal/commands`: command definitions, request building and URI validation. No I/O.
 - `internal/auth`: sp_dc cookie login (default, `--mode cookies`), Chrome cookie import, OAuth PKCE (`--mode oauth`) and token storage.
 - `internal/spotify`: backend execution, cooldowns and output.
-- `internal/tui`: Bubble Tea TUI (`spotplay tui`). It goes through `spotify.Execute` and `commands.PlayerRequest` like the CLI, polls gently and queues writes one at a time. `termimage` (ported from kodelet) draws cover art with Kitty placeholders or iTerm2 images.
+- `internal/tui`: Bubble Tea TUI (`spotplay tui`), cookie login only. It builds every request with `commands.Build` from CLI arguments and sends it through `spotify.Execute`, so new TUI features start as CLI commands. It polls gently and queues writes one at a time. `termimage` (ported from kodelet) draws cover art with Kitty placeholders or iTerm2 images.
 - `internal/version`: build metadata, set by GoReleaser ldflags.
 - `internal/testutil`: temporary homes and offline HTTP helpers.
 

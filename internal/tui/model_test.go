@@ -24,6 +24,9 @@ type fakePlayer struct {
 	devices   []device
 	sendErr   error
 	cover     []byte
+	// pages answers Read, keyed by the command line.
+	pages map[string]string
+	reads []string
 
 	sent         []commands.Request
 	statusCalls  int
@@ -52,6 +55,23 @@ func (f *fakePlayer) Queue(context.Context) ([]item, string, error) {
 func (f *fakePlayer) Devices(context.Context) ([]device, error) {
 	f.devicesCalls++
 	return append([]device(nil), f.devices...), nil
+}
+
+func (f *fakePlayer) Read(_ context.Context, args ...string) ([]byte, error) {
+	line := strings.Join(args, " ")
+	f.reads = append(f.reads, line)
+	r, err := commands.Build(args...)
+	if err != nil {
+		return nil, err
+	}
+	if r.Method != "GET" {
+		return nil, errors.New("not a read: " + line)
+	}
+	page, ok := f.pages[line]
+	if !ok {
+		return nil, errors.New("no page for " + line)
+	}
+	return []byte(page), nil
 }
 
 func (f *fakePlayer) Send(_ context.Context, r commands.Request) error {
@@ -193,8 +213,9 @@ func keyPress(value string) tea.KeyPressMsg {
 }
 
 func song(name string, seconds int) item {
+	id := strings.ReplaceAll(strings.ToLower(name), " ", "") + strings.Repeat("0", 22)
 	return item{
-		URI:      "spotify:track:" + strings.ReplaceAll(strings.ToLower(name), " ", ""),
+		URI:      "spotify:track:" + id[:22],
 		Type:     "track",
 		Name:     name,
 		Artists:  []string{name + " Artist"},
@@ -436,7 +457,7 @@ func TestNextShowsTheQueuedTrack(t *testing.T) {
 	h.press("n")
 	assert.Equal(t, "Second", h.m.playback.Item.Name)
 	assert.Equal(t, time.Duration(0), h.m.progress())
-	assert.Equal(t, []string{"Third"}, []string{h.m.queue[0].Name})
+	assert.Equal(t, []string{"Third"}, []string{h.m.queueTab().entries[0].Name})
 	h.release()
 	require.Len(t, h.player.sent, 1)
 	assert.Equal(t, "POST /me/player/next?", requestQuery(h.player.sent[0]))

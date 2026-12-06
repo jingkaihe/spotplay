@@ -58,19 +58,34 @@ func (m model) coverBox() (cols, rows int) {
 	return termimage.Fit(640, 640, m.width/3, maxRows, m.cover.cellSize())
 }
 
+// layout returns the rows above the pane and the pane's height.
+func (m model) layout() (above, pane int) {
+	_, coverRows := m.coverBox()
+	nowPlaying := max(coverRows, len(m.infoLines(m.width)))
+	above = 2 + nowPlaying + 3 // header, gap, now playing, gap, progress, gap
+	const footer = 2           // message and keys
+	return above, max(0, m.height-above-footer)
+}
+
+// listRows is how many entries the pane shows at once.
+func (m model) listRows() int {
+	_, pane := m.layout()
+	return max(1, pane-1) // The heading takes a row.
+}
+
 func (m model) render() string {
 	if m.width < minWidth || m.height < minHeight {
 		text := m.styles.muted.Render(fmt.Sprintf("Make the terminal at least %d×%d", minWidth, minHeight))
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, text)
 	}
 	width := m.width - 2*margin
+	_, paneHeight := m.layout()
 	var lines []string
 	lines = append(lines, m.header(width), "")
 	lines = append(lines, m.nowPlaying(width)...)
 	lines = append(lines, "", m.progressBar(width), "")
-	footer := []string{m.messageLine(width), m.helpLine(width)}
-	lines = append(lines, m.pane(width, m.height-len(lines)-len(footer))...)
-	lines = append(lines, footer...)
+	lines = append(lines, m.pane(width, paneHeight)...)
+	lines = append(lines, m.messageLine(width), m.helpLine(width))
 
 	pad := strings.Repeat(" ", margin)
 	for i, line := range lines {
@@ -255,8 +270,8 @@ func clock(d time.Duration) string {
 	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
 }
 
-// pane fills the space under the progress bar with the queue, the device
-// picker or the key help.
+// pane fills the space under the progress bar with the list being browsed,
+// the device picker or the key help.
 func (m model) pane(width, height int) []string {
 	var lines []string
 	switch m.overlay {
@@ -266,7 +281,7 @@ func (m model) pane(width, height int) []string {
 		lines = append([]string{m.styles.heading.Render("Keys")},
 			strings.Split(m.help.FullHelpView(m.keys.FullHelp()), "\n")...)
 	default:
-		lines = m.queueLines(width, height)
+		lines = append([]string{m.listHeading(width)}, m.listLines(width, height-1)...)
 	}
 	if len(lines) > height {
 		lines = lines[:max(0, height)]
@@ -277,44 +292,138 @@ func (m model) pane(width, height int) []string {
 	return lines
 }
 
-func (m model) queueLines(width, height int) []string {
+// listHeading is the list's title and tabs, or the search box.
+func (m model) listHeading(width int) string {
 	s := m.styles
-	lines := []string{s.heading.Render("Up next")}
-	switch {
-	case m.currentURI() == "":
-		return lines
-	case len(m.queue) == 0 && (m.queueBusy || m.queueFor != m.currentURI()):
-		return append(lines, s.faint.Render("Loading…"))
-	case len(m.queue) == 0:
-		return append(lines, s.faint.Render("Nothing queued"))
+	if m.searching {
+		m.search.SetWidth(max(10, width-lipgloss.Width(m.tabLine(m.searchTabNames(), m.searchTab))-14))
+		return s.heading.Render("Search ") + m.search.View() + "  " + m.tabLine(m.searchTabNames(), m.searchTab)
 	}
-	room := height - 1
-	shown := m.queue
-	if len(shown) > room {
-		shown = shown[:max(0, room-1)]
+	v := m.view()
+	heading := s.heading.Render(v.title)
+	if len(m.lists) > 1 {
+		heading = s.faint.Render("‹ ") + heading
 	}
-	numberWidth := len(fmt.Sprint(len(shown)))
-	for i, it := range shown {
-		number := s.faint.Render(fmt.Sprintf("%*d  ", numberWidth, i+1))
-		length := ""
-		if it.Duration > 0 {
-			length = s.faint.Render(clock(it.Duration))
+	if len(v.tabs) > 1 {
+		names := make([]string, len(v.tabs))
+		for i, t := range v.tabs {
+			names[i] = t.name
 		}
-		name := it.Name
-		if name == "" {
-			name = it.URI
-		}
-		title := s.base.Render(name)
-		if len(it.Artists) > 0 {
-			title += s.muted.Render("  " + strings.Join(it.Artists, ", "))
-		}
-		space := width - lipgloss.Width(number) - lipgloss.Width(length) - 2
-		lines = append(lines, number+spread(ansi.Truncate(title, max(1, space), "…"), length, space+2+lipgloss.Width(length)))
+		heading += "  " + m.tabLine(names, v.tab)
 	}
-	if more := len(m.queue) - len(shown); more > 0 {
-		lines = append(lines, s.faint.Render(fmt.Sprintf("… and %d more", more)))
+	if t := v.current(); t.loading && len(t.entries) > 0 {
+		heading += s.faint.Render("  loading…")
+	}
+	return heading
+}
+
+func (m model) searchTabNames() []string {
+	names := make([]string, len(searchKinds))
+	for i, k := range searchKinds {
+		names[i] = k.name
+	}
+	return names
+}
+
+func (m model) tabLine(names []string, active int) string {
+	parts := make([]string, len(names))
+	for i, name := range names {
+		if i == active {
+			parts[i] = m.styles.tab.Render(name)
+		} else {
+			parts[i] = m.styles.faint.Render(name)
+		}
+	}
+	return strings.Join(parts, m.styles.faint.Render(" · "))
+}
+
+func (m model) listLines(width, height int) []string {
+	s := m.styles
+	v := m.view()
+	t := v.current()
+	if v.kind == listQueue {
+		switch {
+		case m.currentURI() == "":
+			return nil
+		case len(t.entries) == 0 && (m.queueBusy || m.queueFor != m.currentURI()):
+			return []string{s.faint.Render("Loading…")}
+		case len(t.entries) == 0:
+			return []string{s.faint.Render("Nothing queued")}
+		}
+	} else {
+		switch {
+		case len(t.entries) == 0 && t.err != "":
+			return []string{s.err.Render(ansi.Truncate(t.err, width, "…"))}
+		case len(t.entries) == 0 && !t.loaded:
+			return []string{s.faint.Render("Loading…")}
+		case len(t.entries) == 0:
+			return []string{s.faint.Render(emptyText(v))}
+		}
+	}
+	first := max(0, min(t.top, len(t.entries)-height))
+	last := min(len(t.entries), first+height)
+	numberWidth := len(fmt.Sprint(last))
+	var lines []string
+	for i := first; i < last; i++ {
+		lines = append(lines, m.entryLine(t.entries[i], i, numberWidth, width, i == t.cursor, v.kind))
 	}
 	return lines
+}
+
+func emptyText(v *listView) string {
+	switch v.kind {
+	case listSearch:
+		return "No " + strings.ToLower(v.current().name) + " found"
+	case listPlaylists:
+		return "No playlists in your library"
+	}
+	return "Nothing here"
+}
+
+// entryLine is one row: number, name, who made it, and a detail on the right.
+func (m model) entryLine(it item, index, numberWidth, width int, selected bool, kind listKind) string {
+	s := m.styles
+	name := it.Name
+	if name == "" {
+		name = it.URI
+	}
+	by := strings.Join(it.Artists, ", ")
+	detail := it.Detail
+	switch it.Type {
+	case "track", "episode":
+		if kind != listAlbum && it.Album != "" && width >= 100 {
+			by += " · " + it.Album
+		}
+		if it.Duration > 0 {
+			detail = clock(it.Duration)
+		}
+	case "artist":
+		by = "Artist"
+	}
+	number := fmt.Sprintf("%*d  ", numberWidth, index+1)
+	if selected {
+		row := spreadPlain("› "+number+name+"  "+by, detail, width)
+		row = ansi.Truncate(row, width, "…")
+		return s.selected.Render(row + strings.Repeat(" ", max(0, width-ansi.StringWidth(row))))
+	}
+	title := s.base.Render(name)
+	if by != "" {
+		title += s.muted.Render("  " + by)
+	}
+	prefix := s.faint.Render("  " + number)
+	right := s.faint.Render(detail)
+	space := width - lipgloss.Width(prefix) - lipgloss.Width(right) - 2
+	return prefix + spread(ansi.Truncate(title, max(1, space), "…"), right, space+2+lipgloss.Width(right))
+}
+
+// spreadPlain is spread for unstyled text that may need truncating.
+func spreadPlain(left, right string, width int) string {
+	if right == "" {
+		return left
+	}
+	space := width - ansi.StringWidth(right) - 2
+	left = ansi.Truncate(left, max(1, space), "…")
+	return left + strings.Repeat(" ", max(2, width-ansi.StringWidth(left)-ansi.StringWidth(right))) + right
 }
 
 func (m model) deviceLines(width, height int) []string {
@@ -357,6 +466,8 @@ func (m model) deviceLines(width, height int) []string {
 func (m model) messageLine(width int) string {
 	now := m.now()
 	switch {
+	case m.confirm != nil:
+		return m.styles.notice.Render(ansi.Truncate(m.confirm.prompt+" y/n", width, "…"))
 	case m.cooldownUntil.After(now):
 		wait := int(math.Ceil(m.cooldownUntil.Sub(now).Seconds()))
 		return m.styles.notice.Render(fmt.Sprintf("Spotify rate limit: updates resume in %ds", wait))
@@ -377,8 +488,5 @@ func (m model) messageLine(width int) string {
 
 func (m model) helpLine(width int) string {
 	m.help.SetWidth(width)
-	if m.overlay == overlayDevices {
-		return m.help.ShortHelpView(deviceKeys(m.keys).ShortHelp())
-	}
-	return m.help.ShortHelpView(m.keys.ShortHelp())
+	return m.help.ShortHelpView(m.shortHelp())
 }

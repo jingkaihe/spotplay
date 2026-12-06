@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"charm.land/bubbles/v2/help"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
 
@@ -103,6 +105,7 @@ type styles struct {
 	paused   lipgloss.Style
 	on       lipgloss.Style
 	heading  lipgloss.Style
+	tab      lipgloss.Style
 	selected lipgloss.Style
 	cursor   lipgloss.Style
 	barDone  lipgloss.Style
@@ -126,6 +129,7 @@ func newStyles(p palette) styles {
 		paused:   plain.Foreground(p.yellow).Bold(true),
 		on:       plain.Foreground(p.aqua),
 		heading:  plain.Foreground(p.orange).Bold(true),
+		tab:      plain.Foreground(p.aqua).Bold(true).Underline(true),
 		selected: plain.Foreground(p.fg).Background(p.bg1).Bold(true),
 		cursor:   plain.Foreground(p.orange).Background(p.bg1).Bold(true),
 		barDone:  plain.Foreground(p.green),
@@ -133,6 +137,21 @@ func newStyles(p palette) styles {
 		err:      plain.Foreground(p.red).Bold(true),
 		notice:   plain.Foreground(p.orange),
 		artBox:   plain.Foreground(p.bg3),
+	}
+}
+
+func inputStyles(p palette) textinput.Styles {
+	plain := lipgloss.NewStyle()
+	state := textinput.StyleState{
+		Text:        plain.Foreground(p.fg),
+		Placeholder: plain.Foreground(p.gray),
+		Suggestion:  plain.Foreground(p.gray),
+		Prompt:      plain.Foreground(p.orange),
+	}
+	return textinput.Styles{
+		Focused: state,
+		Blurred: state,
+		Cursor:  textinput.CursorStyle{Color: p.orange, Shape: tea.CursorBar},
 	}
 }
 

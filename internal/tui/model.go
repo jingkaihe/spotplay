@@ -5,10 +5,12 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 
@@ -46,16 +48,24 @@ const (
 	messageError
 )
 
-// action is a write, sent once with commands.PlayerRequest(name, args...).
+// action is a write: the arguments of the spotplay command that makes it,
+// sent once.
 type action struct {
-	name  string
 	args  []string
 	label string
-	// coalesce replaces a queued write of the same name, so holding a key
+	// coalesce replaces a queued write of the same command, so holding a key
 	// sends only the final volume or position.
 	coalesce bool
 	// reload refetches the queue afterwards.
 	reload bool
+	// done reports success, e.g. by updating a list.
+	done func(*model)
+}
+
+// confirmation is a write that waits for the user to press y.
+type confirmation struct {
+	prompt string
+	action action
 }
 
 type model struct {
@@ -84,8 +94,14 @@ type model struct {
 	confirmed   *playback
 	confirmedAt time.Time
 
-	queue    []item
+	// lists[0] is the queue; the others are the browser's history.
+	lists    []*listView
 	queueFor string // URI of the item the queue follows
+
+	searching bool
+	search    textinput.Model
+	searchTab int
+	confirm   *confirmation
 
 	devices      []device
 	deviceCursor int
@@ -119,6 +135,7 @@ type statusMsg struct {
 }
 
 type queueMsg struct {
+	gen    int
 	uri    string
 	items  []item
 	notice string
@@ -128,6 +145,14 @@ type queueMsg struct {
 type devicesMsg struct {
 	devices []device
 	err     error
+}
+
+type pageMsg struct {
+	tab    *listTab
+	offset int
+	items  []item
+	more   bool
+	err    error
 }
 
 type writeDoneMsg struct {
@@ -143,6 +168,10 @@ func newModel(
 	now func() time.Time,
 	cooldown func(time.Time) (time.Time, error),
 ) model {
+	search := textinput.New()
+	search.Prompt = ""
+	search.Placeholder = "songs, artists, albums or playlists"
+	search.CharLimit = 200
 	m := model{
 		ctx:      ctx,
 		player:   p,
@@ -155,6 +184,8 @@ func newModel(
 		theme:    theme,
 		width:    80,
 		height:   24,
+		lists:    []*listView{newQueueView()},
+		search:   search,
 	}
 	// Auto starts dark until the terminal reports its background.
 	m.applyTheme(theme != ThemeGruvboxLight)
@@ -168,6 +199,7 @@ func (m *model) applyTheme(dark bool) {
 	}
 	m.styles = newStyles(m.palette)
 	m.help.Styles = helpStyles(m.palette)
+	m.search.SetStyles(inputStyles(m.palette))
 }
 
 func (m model) Init() tea.Cmd {
@@ -194,6 +226,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.help.SetWidth(max(0, msg.Width-2))
 		m.cover.refreshCellSize()
+		m.scroll()
 		return m, m.syncCover()
 	case tea.BackgroundColorMsg:
 		if m.theme == ThemeAuto {
@@ -220,6 +253,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleQueue(msg)
 	case devicesMsg:
 		return m.handleDevices(msg)
+	case pageMsg:
+		return m.handlePage(msg)
 	case writeDoneMsg:
 		return m.handleWriteDone(msg)
 	case coverLoadedMsg:
@@ -230,6 +265,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.syncCover()
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
+	}
+	if m.searching {
+		var cmd tea.Cmd
+		m.search, cmd = m.search.Update(msg)
+		return m, cmd
 	}
 	return m, nil
 }
@@ -255,6 +295,14 @@ func (m model) currentURI() string {
 		return ""
 	}
 	return m.playback.Item.URI
+}
+
+func (m model) queueTab() *listTab {
+	return m.lists[0].tabs[0]
+}
+
+func (m model) view() *listView {
+	return m.lists[len(m.lists)-1]
 }
 
 func (m *model) schedulePoll(after time.Duration) tea.Cmd {
@@ -318,6 +366,7 @@ func (m model) handleStatus(msg statusMsg) (tea.Model, tea.Cmd) {
 	if uri := m.currentURI(); uri != m.queueFor && !m.queueBusy {
 		cmds = append(cmds, m.fetchQueue())
 	}
+	m.scroll()
 	return m, tea.Batch(cmds...)
 }
 
@@ -331,14 +380,15 @@ func (m *model) retryDelay() time.Duration {
 func (m *model) fetchQueue() tea.Cmd {
 	uri := m.currentURI()
 	if uri == "" {
-		m.queue, m.queueFor = nil, ""
+		m.queueTab().setEntries(nil)
+		m.queueFor = ""
 		return nil
 	}
 	m.queueBusy = true
-	ctx, p := m.ctx, m.player
+	ctx, p, gen := m.ctx, m.player, m.writeGen
 	return func() tea.Msg {
 		items, notice, err := p.Queue(ctx)
-		return queueMsg{uri: uri, items: items, notice: notice, err: err}
+		return queueMsg{gen: gen, uri: uri, items: items, notice: notice, err: err}
 	}
 }
 
@@ -348,11 +398,16 @@ func (m model) handleQueue(msg queueMsg) (tea.Model, tea.Cmd) {
 		m.fail(msg.err)
 		return m, nil
 	}
-	if msg.uri != m.currentURI() {
-		// The track changed while loading; follow the new one.
-		return m, m.fetchQueue()
+	if msg.gen != m.writeGen {
+		// A write may have changed the queue since; the next read fetches it.
+		return m, nil
 	}
-	m.queue, m.queueFor = msg.items, msg.uri
+	if msg.uri != m.currentURI() {
+		return m, m.fetchQueue() // The track changed while loading.
+	}
+	m.queueTab().setEntries(msg.items)
+	m.queueFor = msg.uri
+	m.scroll()
 	if msg.notice != "" {
 		m.setMessage(msg.notice, messageNotice)
 	}
@@ -382,6 +437,45 @@ func (m model) handleDevices(msg devicesMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// load fetches a tab's next page.
+func (m *model) load(t *listTab) tea.Cmd {
+	if t.loading || (t.loaded && !t.more) {
+		return nil
+	}
+	t.loading, t.err = true, ""
+	offset := len(t.entries)
+	args := t.source.command(offset)
+	ctx, p := m.ctx, m.player
+	return func() tea.Msg {
+		data, err := p.Read(ctx, args...)
+		var items []item
+		var more bool
+		if err == nil {
+			items, more, err = parsePage(data)
+		}
+		return pageMsg{tab: t, offset: offset, items: items, more: more, err: err}
+	}
+}
+
+func (m model) handlePage(msg pageMsg) (tea.Model, tea.Cmd) {
+	t := msg.tab
+	if msg.offset != len(t.entries) {
+		return m, nil // The list changed while loading.
+	}
+	t.loading = false
+	if msg.err != nil {
+		t.err = clean(msg.err.Error())
+		m.fail(msg.err)
+		return m, nil
+	}
+	t.loaded, t.more = true, msg.more && len(msg.items) > 0
+	t.entries = append(slices.Clone(t.entries), msg.items...)
+	if t.wantsMore() && t == m.view().current() {
+		return m, m.load(t)
+	}
+	return m, nil
+}
+
 func (m *model) fail(err error) {
 	if errors.Is(err, context.Canceled) {
 		return
@@ -406,67 +500,19 @@ func (m *model) syncCover() tea.Cmd {
 	return m.cover.sync(m.ctx, m.player, coverURL(it), cols, rows)
 }
 
-func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if key.Matches(msg, m.keys.Quit) {
-		return m, tea.Quit
-	}
-	switch m.overlay {
-	case overlayDevices:
-		switch {
-		case key.Matches(msg, m.keys.Up):
-			m.deviceCursor = max(0, m.deviceCursor-1)
-			return m, nil
-		case key.Matches(msg, m.keys.Down):
-			m.deviceCursor = max(0, min(len(m.devices)-1, m.deviceCursor+1))
-			return m, nil
-		case key.Matches(msg, m.keys.Choose):
-			return m.transfer()
-		case key.Matches(msg, m.keys.Close):
-			m.overlay = overlayNone
-			return m, nil
-		}
-	case overlayHelp:
-		if key.Matches(msg, m.keys.Help, m.keys.Close) {
-			m.overlay = overlayNone
-			return m, nil
+// scroll keeps every tab's cursor on screen.
+func (m *model) scroll() {
+	rows := m.listRows()
+	for _, v := range m.lists {
+		for _, t := range v.tabs {
+			t.scroll(rows)
 		}
 	}
-
-	switch {
-	case key.Matches(msg, m.keys.Help):
-		m.overlay = overlayHelp
-	case key.Matches(msg, m.keys.Devices):
-		m.overlay = overlayDevices
-		return m, m.fetchDevices()
-	case key.Matches(msg, m.keys.Refresh):
-		m.queueFor = ""
-		m.pollGen++ // Supersede the scheduled poll.
-		return m.poll()
-	case key.Matches(msg, m.keys.PlayPause):
-		return m.togglePlay()
-	case key.Matches(msg, m.keys.Next):
-		return m.skip(true)
-	case key.Matches(msg, m.keys.Previous):
-		return m.skip(false)
-	case key.Matches(msg, m.keys.SeekBack):
-		return m.seek(-seekStep)
-	case key.Matches(msg, m.keys.SeekAhead):
-		return m.seek(seekStep)
-	case key.Matches(msg, m.keys.VolDown):
-		return m.volume(-volumeStep)
-	case key.Matches(msg, m.keys.VolUp):
-		return m.volume(volumeStep)
-	case key.Matches(msg, m.keys.Shuffle):
-		return m.toggleShuffle()
-	case key.Matches(msg, m.keys.Repeat):
-		return m.cycleRepeat()
-	}
-	return m, nil
 }
 
 // canWrite reports whether a write can be queued, telling the user if not.
 func (m *model) canWrite(a action) bool {
-	if a.coalesce && len(m.writes) > 1 && m.writes[len(m.writes)-1].name == a.name {
+	if a.coalesce && len(m.writes) > 1 && m.writes[len(m.writes)-1].args[0] == a.args[0] {
 		return true
 	}
 	if len(m.writes) < maxQueuedWrites {
@@ -481,7 +527,7 @@ func (m *model) canWrite(a action) bool {
 func (m model) enqueue(a action) (model, tea.Cmd) {
 	m.writeGen++
 	m.writes = slices.Clone(m.writes)
-	if last := len(m.writes) - 1; a.coalesce && last > 0 && m.writes[last].name == a.name {
+	if last := len(m.writes) - 1; a.coalesce && last > 0 && m.writes[last].args[0] == a.args[0] {
 		m.writes[last] = a
 		return m, nil
 	}
@@ -495,7 +541,7 @@ func (m model) enqueue(a action) (model, tea.Cmd) {
 func (m model) send(a action) tea.Cmd {
 	ctx, p := m.ctx, m.player
 	return func() tea.Msg {
-		r, err := commands.PlayerRequest(a.name, a.args...)
+		r, err := commands.Build(a.args...)
 		if err == nil {
 			err = p.Send(ctx, r)
 		}
@@ -516,8 +562,12 @@ func (m model) handleWriteDone(msg writeDoneMsg) (tea.Model, tea.Cmd) {
 		m.fail(msg.err)
 		m.writes = nil
 		m.writeGen++
+		m.queueFor = ""
 		m.playback, m.measured = m.confirmed, m.confirmedAt
 		return m, tea.Batch(m.schedulePoll(m.retryDelay()), m.syncCover())
+	}
+	if msg.action.done != nil {
+		msg.action.done(&m)
 	}
 	if len(m.writes) > 0 {
 		return m, m.send(m.writes[0])
@@ -535,32 +585,35 @@ func (m *model) edit(change func(*playback)) {
 }
 
 func (m model) togglePlay() (tea.Model, tea.Cmd) {
-	a := action{name: "play", label: "Resuming"}
+	a := action{args: []string{"play"}, label: "Resuming"}
 	if m.playback != nil && m.playback.Playing {
-		a = action{name: "pause", label: "Pausing"}
+		a = action{args: []string{"pause"}, label: "Pausing"}
 	}
 	if !m.canWrite(a) {
 		return m, nil
 	}
 	if m.playback != nil {
-		m.edit(func(pb *playback) { pb.Playing = a.name == "play" })
+		m.edit(func(pb *playback) { pb.Playing = a.args[0] == "play" })
 	}
 	return m.enqueue(a)
 }
 
 func (m model) skip(forward bool) (tea.Model, tea.Cmd) {
-	a := action{name: "previous", label: "Going back", reload: true}
+	a := action{args: []string{"previous"}, label: "Going back", reload: true}
 	if forward {
-		a = action{name: "next", label: "Skipping", reload: true}
+		a = action{args: []string{"next"}, label: "Skipping", reload: true}
 	}
 	if !m.canWrite(a) {
 		return m, nil
 	}
 	if m.playback != nil && m.playback.Item != nil {
-		if forward && len(m.queue) > 0 {
-			next := m.queue[0]
+		queue := m.queueTab()
+		if forward && len(queue.entries) > 0 {
+			next := queue.entries[0]
 			m.edit(func(pb *playback) { pb.Item, pb.Progress = &next, 0 })
-			m.queue, m.queueFor = m.queue[1:], next.URI
+			queue.entries = slices.Clone(queue.entries[1:])
+			queue.move(-1)
+			m.queueFor = next.URI
 		} else {
 			m.edit(func(pb *playback) { pb.Progress = 0 })
 		}
@@ -578,7 +631,7 @@ func (m model) seek(delta time.Duration) (tea.Model, tea.Cmd) {
 		position = min(position, max(0, d-time.Second))
 	}
 	ms := strconv.FormatInt(position.Milliseconds(), 10)
-	a := action{name: "seek", args: []string{ms}, label: "Seeking", coalesce: true}
+	a := action{args: []string{"seek", ms}, label: "Seeking", coalesce: true}
 	if !m.canWrite(a) {
 		return m, nil
 	}
@@ -595,7 +648,7 @@ func (m model) volume(delta int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	volume := max(0, min(100, m.playback.Device.Volume+delta))
-	a := action{name: "volume", args: []string{strconv.Itoa(volume)}, label: "Setting volume", coalesce: true}
+	a := action{args: []string{"volume", strconv.Itoa(volume)}, label: "Setting volume", coalesce: true}
 	if !m.canWrite(a) {
 		return m, nil
 	}
@@ -611,7 +664,7 @@ func (m model) toggleShuffle() (tea.Model, tea.Cmd) {
 	if m.playback.Shuffle {
 		state = "off"
 	}
-	a := action{name: "shuffle", args: []string{state}, label: "Shuffle " + state, reload: true}
+	a := action{args: []string{"shuffle", state}, label: "Shuffle " + state, reload: true}
 	if !m.canWrite(a) {
 		return m, nil
 	}
@@ -624,7 +677,7 @@ func (m model) cycleRepeat() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	mode := map[string]string{"off": "context", "context": "track", "track": "off"}[m.playback.Repeat]
-	a := action{name: "repeat", args: []string{mode}, label: "Repeat " + repeatLabel(mode), reload: true}
+	a := action{args: []string{"repeat", mode}, label: "Repeat " + repeatLabel(mode), reload: true}
 	if !m.canWrite(a) {
 		return m, nil
 	}
@@ -641,7 +694,7 @@ func (m model) transfer() (tea.Model, tea.Cmd) {
 		m.setMessage(target.Name+" can't be controlled remotely", messageNotice)
 		return m, nil
 	}
-	a := action{name: "transfer", args: []string{target.ID}, label: "Moving playback to " + target.Name, reload: true}
+	a := action{args: []string{"transfer", "--", target.ID}, label: "Moving playback to " + target.Name, reload: true}
 	if !m.canWrite(a) {
 		return m, nil
 	}
@@ -650,6 +703,295 @@ func (m model) transfer() (tea.Model, tea.Cmd) {
 		m.edit(func(pb *playback) { pb.Device = target })
 	}
 	return m.enqueue(a)
+}
+
+// choose plays the selected track, in the album, artist or playlist being
+// browsed, or opens the selected album, artist or playlist.
+func (m model) choose() (tea.Model, tea.Cmd) {
+	v := m.view()
+	it, ok := v.current().selected()
+	if !ok {
+		return m, nil
+	}
+	if !playable(it) {
+		return m.open(newItemView(it))
+	}
+	if v.kind == listQueue {
+		m.setMessage("Spotify can't jump ahead in the queue; press n to skip", messageNotice)
+		return m, nil
+	}
+	args := []string{"play", "--", it.URI}
+	if v.uri != "" {
+		// Keep playing the rest of the album, artist or playlist.
+		args = []string{"play", "--context", v.uri, "--", it.URI}
+	}
+	a := action{args: args, label: "Playing " + it.Name, reload: true}
+	if !m.canWrite(a) {
+		return m, nil
+	}
+	if m.playback != nil {
+		m.edit(func(pb *playback) { pb.Item, pb.Progress, pb.Playing = &it, 0, true })
+	}
+	m.queueFor = "" // The queue reloads once Spotify confirms.
+	m.queueTab().setEntries(nil)
+	m, cmd := m.enqueue(a)
+	return m, tea.Batch(cmd, m.syncCover())
+}
+
+// open shows a list on top of the current one.
+func (m model) open(v *listView) (tea.Model, tea.Cmd) {
+	if v == nil {
+		return m, nil
+	}
+	m.lists = append(slices.Clone(m.lists), v)
+	return m, m.load(v.current())
+}
+
+func (m model) back() (tea.Model, tea.Cmd) {
+	if len(m.lists) > 1 {
+		m.lists = slices.Clone(m.lists[:len(m.lists)-1])
+	}
+	return m, nil
+}
+
+// openRelated opens the album or first artist of the selected track.
+func (m model) openRelated(album bool) (tea.Model, tea.Cmd) {
+	it, ok := m.view().current().selected()
+	if !ok || !playable(it) {
+		return m, nil
+	}
+	if album && it.AlbumURI != "" {
+		return m.open(newItemView(item{Type: "album", URI: it.AlbumURI, Name: it.Album, Artists: it.Artists}))
+	}
+	if !album && len(it.ArtistURIs) > 0 && it.ArtistURIs[0] != "" {
+		return m.open(newItemView(item{Type: "artist", URI: it.ArtistURIs[0], Name: it.Artists[0]}))
+	}
+	return m, nil
+}
+
+func (m model) addToQueue() (tea.Model, tea.Cmd) {
+	it, ok := m.view().current().selected()
+	if !ok || !playable(it) || m.view().kind == listQueue {
+		return m, nil
+	}
+	a := action{
+		args:   []string{"queue", "add", "--", it.URI},
+		label:  "Adding " + it.Name + " to the queue",
+		reload: true,
+		done: func(m *model) {
+			m.setMessage("Added “"+it.Name+"” to the queue", messageInfo)
+		},
+	}
+	if !m.canWrite(a) {
+		return m, nil
+	}
+	return m.enqueue(a)
+}
+
+// remove takes the selected track out of the queue, or out of the playlist
+// being browsed once the user confirms.
+func (m model) remove() (tea.Model, tea.Cmd) {
+	v := m.view()
+	t := v.current()
+	it, ok := t.selected()
+	if !ok || !playable(it) {
+		return m, nil
+	}
+	switch v.kind {
+	case listQueue:
+		a := action{args: []string{"queue", "remove", "--", it.URI}, label: "Removing " + it.Name, reload: true}
+		if !m.canWrite(a) {
+			return m, nil
+		}
+		t.remove(it.URI)
+		m.queueFor = m.currentURI() // Show the edit until the queue reloads.
+		return m.enqueue(a)
+	case listPlaylist:
+		name := strings.TrimPrefix(v.title, "Playlist · ")
+		m.confirm = &confirmation{
+			prompt: "Remove “" + it.Name + "” from “" + name + "”?",
+			action: action{
+				args:  []string{"playlist", "remove", "--", v.uri, it.URI},
+				label: "Removing " + it.Name,
+				done: func(m *model) {
+					t.remove(it.URI)
+					m.setMessage("Removed “"+it.Name+"” from “"+name+"”", messageInfo)
+				},
+			},
+		}
+		return m, nil
+	}
+	m.setMessage("Only tracks in the queue or a playlist can be removed", messageNotice)
+	return m, nil
+}
+
+func (m model) switchTab(delta int) (tea.Model, tea.Cmd) {
+	v := m.view()
+	if len(v.tabs) < 2 {
+		return m, nil
+	}
+	v.tab = (v.tab + delta + len(v.tabs)) % len(v.tabs)
+	return m, m.load(v.current())
+}
+
+func (m model) moveCursor(delta int) (tea.Model, tea.Cmd) {
+	t := m.view().current()
+	t.move(delta)
+	t.scroll(m.listRows())
+	if t.wantsMore() {
+		return m, m.load(t)
+	}
+	return m, nil
+}
+
+// startSearch focuses the search box, keeping the terms being browsed.
+func (m model) startSearch() (tea.Model, tea.Cmd) {
+	m.searching = true
+	m.overlay = overlayNone
+	if v := m.view(); v.kind == listSearch {
+		m.search.SetValue(v.term)
+		m.searchTab = v.tab
+	}
+	m.search.CursorEnd()
+	return m, m.search.Focus()
+}
+
+func (m model) submitSearch() (tea.Model, tea.Cmd) {
+	term := strings.TrimSpace(m.search.Value())
+	if term == "" {
+		return m, nil
+	}
+	m.searching = false
+	m.search.Blur()
+	if m.view().kind == listSearch {
+		// Refining a search replaces it rather than piling up history.
+		m.lists = slices.Clone(m.lists[:len(m.lists)-1])
+	}
+	return m.open(newSearchView(term, m.searchTab))
+}
+
+func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	k := m.keys
+	if msg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+	if c := m.confirm; c != nil {
+		m.confirm = nil
+		if !key.Matches(msg, k.Yes) || !m.canWrite(c.action) {
+			return m, nil
+		}
+		return m.enqueue(c.action)
+	}
+	if m.searching {
+		switch {
+		case key.Matches(msg, k.Submit):
+			return m.submitSearch()
+		case key.Matches(msg, k.Cancel):
+			m.searching = false
+			m.search.Blur()
+			return m, nil
+		case key.Matches(msg, k.NextTab):
+			m.searchTab = (m.searchTab + 1) % len(searchKinds)
+			return m, nil
+		case key.Matches(msg, k.PrevTab):
+			m.searchTab = (m.searchTab + len(searchKinds) - 1) % len(searchKinds)
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.search, cmd = m.search.Update(msg)
+		return m, cmd
+	}
+	if key.Matches(msg, k.Quit) {
+		return m, tea.Quit
+	}
+	switch m.overlay {
+	case overlayDevices:
+		switch {
+		case key.Matches(msg, k.Up):
+			m.deviceCursor = max(0, m.deviceCursor-1)
+			return m, nil
+		case key.Matches(msg, k.Down):
+			m.deviceCursor = max(0, min(len(m.devices)-1, m.deviceCursor+1))
+			return m, nil
+		case key.Matches(msg, k.Choose):
+			return m.transfer()
+		case key.Matches(msg, k.Close):
+			m.overlay = overlayNone
+			return m, nil
+		}
+	case overlayHelp:
+		if key.Matches(msg, k.Help, k.Close) {
+			m.overlay = overlayNone
+			return m, nil
+		}
+	}
+
+	rows := m.listRows()
+	switch {
+	case key.Matches(msg, k.Help):
+		m.overlay = overlayHelp
+	case key.Matches(msg, k.Devices):
+		m.overlay = overlayDevices
+		return m, m.fetchDevices()
+	case key.Matches(msg, k.Refresh):
+		m.queueFor = ""
+		m.pollGen++ // Supersede the scheduled poll.
+		return m.poll()
+	case key.Matches(msg, k.Search):
+		return m.startSearch()
+	case key.Matches(msg, k.Playlists):
+		if m.view().kind == listPlaylists {
+			return m, nil
+		}
+		return m.open(newPlaylistsView())
+	case key.Matches(msg, k.Up):
+		return m.moveCursor(-1)
+	case key.Matches(msg, k.Down):
+		return m.moveCursor(1)
+	case key.Matches(msg, k.PageUp):
+		return m.moveCursor(-rows)
+	case key.Matches(msg, k.PageDown):
+		return m.moveCursor(rows)
+	case key.Matches(msg, k.Top):
+		return m.moveCursor(-len(m.view().current().entries))
+	case key.Matches(msg, k.Bottom):
+		return m.moveCursor(len(m.view().current().entries))
+	case key.Matches(msg, k.Choose):
+		return m.choose()
+	case key.Matches(msg, k.Enqueue):
+		return m.addToQueue()
+	case key.Matches(msg, k.Remove):
+		return m.remove()
+	case key.Matches(msg, k.Album):
+		return m.openRelated(true)
+	case key.Matches(msg, k.Artist):
+		return m.openRelated(false)
+	case key.Matches(msg, k.NextTab):
+		return m.switchTab(1)
+	case key.Matches(msg, k.PrevTab):
+		return m.switchTab(-1)
+	case key.Matches(msg, k.Back):
+		return m.back()
+	case key.Matches(msg, k.PlayPause):
+		return m.togglePlay()
+	case key.Matches(msg, k.Next):
+		return m.skip(true)
+	case key.Matches(msg, k.Previous):
+		return m.skip(false)
+	case key.Matches(msg, k.SeekBack):
+		return m.seek(-seekStep)
+	case key.Matches(msg, k.SeekAhead):
+		return m.seek(seekStep)
+	case key.Matches(msg, k.VolDown):
+		return m.volume(-volumeStep)
+	case key.Matches(msg, k.VolUp):
+		return m.volume(volumeStep)
+	case key.Matches(msg, k.Shuffle):
+		return m.toggleShuffle()
+	case key.Matches(msg, k.Repeat):
+		return m.cycleRepeat()
+	}
+	return m, nil
 }
 
 func repeatLabel(mode string) string {

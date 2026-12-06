@@ -162,7 +162,7 @@ func TestSpotifyPlayerCover(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	p := newSpotifyPlayer("auto")
+	p := newSpotifyPlayer()
 	p.http.Transport = server.Client().Transport
 
 	data, err := p.Cover(t.Context(), server.URL+"/art")
@@ -185,7 +185,7 @@ func TestSpotifyPlayerCover(t *testing.T) {
 func TestSpotifyPlayerUsesTheCLIBackend(t *testing.T) {
 	testutil.Home(t)
 	testutil.NoHTTP(t)
-	p := newSpotifyPlayer("auto")
+	p := newSpotifyPlayer()
 	_, _, err := p.Status(t.Context())
 	assert.ErrorContains(t, err, "not signed in")
 	_, _, err = p.Queue(t.Context())

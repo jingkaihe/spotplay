@@ -17,9 +17,27 @@ type keyMap struct {
 	Help      key.Binding
 	Quit      key.Binding
 
-	Up     key.Binding
-	Down   key.Binding
-	Choose key.Binding
+	Search    key.Binding
+	Playlists key.Binding
+	Up        key.Binding
+	Down      key.Binding
+	PageUp    key.Binding
+	PageDown  key.Binding
+	Top       key.Binding
+	Bottom    key.Binding
+	Choose    key.Binding
+	Enqueue   key.Binding
+	Remove    key.Binding
+	Album     key.Binding
+	Artist    key.Binding
+	NextTab   key.Binding
+	PrevTab   key.Binding
+	Back      key.Binding
+
+	Yes    key.Binding
+	No     key.Binding
+	Submit key.Binding
+	Cancel key.Binding
 	Close  key.Binding
 }
 
@@ -39,32 +57,62 @@ func defaultKeyMap() keyMap {
 		Help:      key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help")),
 		Quit:      key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
 
-		Up:     key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),
-		Down:   key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
-		Choose: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "play here")),
+		Search:    key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "search")),
+		Playlists: key.NewBinding(key.WithKeys("L"), key.WithHelp("L", "your playlists")),
+		Up:        key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),
+		Down:      key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
+		PageUp:    key.NewBinding(key.WithKeys("pgup", "ctrl+u"), key.WithHelp("pgup", "page up")),
+		PageDown:  key.NewBinding(key.WithKeys("pgdown", "ctrl+d"), key.WithHelp("pgdn", "page down")),
+		Top:       key.NewBinding(key.WithKeys("home", "g"), key.WithHelp("g", "first")),
+		Bottom:    key.NewBinding(key.WithKeys("end", "G"), key.WithHelp("G", "last")),
+		Choose:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "play/open")),
+		Enqueue:   key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "add to queue")),
+		Remove:    key.NewBinding(key.WithKeys("x", "delete"), key.WithHelp("x", "remove")),
+		Album:     key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "open album")),
+		Artist:    key.NewBinding(key.WithKeys("O"), key.WithHelp("O", "open artist")),
+		NextTab:   key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "next tab")),
+		PrevTab:   key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "previous tab")),
+		Back:      key.NewBinding(key.WithKeys("esc", "backspace"), key.WithHelp("esc", "back")),
+
+		Yes:    key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "remove")),
+		No:     key.NewBinding(key.WithKeys("n", "esc"), key.WithHelp("n", "keep")),
+		Submit: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "search")),
+		Cancel: key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
 		Close:  key.NewBinding(key.WithKeys("esc", "d"), key.WithHelp("esc", "close")),
 	}
 }
 
-func (k keyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.PlayPause, k.Next, k.Previous, k.SeekAhead, k.VolUp, k.Devices, k.Help, k.Quit}
-}
-
 func (k keyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
-		{k.PlayPause, k.Next, k.Previous, k.SeekBack, k.SeekAhead},
-		{k.VolUp, k.VolDown, k.Shuffle, k.Repeat},
-		{k.Devices, k.Refresh, k.Help, k.Quit},
+		{k.PlayPause, k.Next, k.Previous, k.SeekBack, k.SeekAhead, k.VolUp, k.VolDown, k.Shuffle, k.Repeat},
+		{k.Search, k.Playlists, k.Up, k.Down, k.Choose, k.Enqueue, k.Remove, k.Album, k.Artist},
+		{k.NextTab, k.Back, k.PageDown, k.Top, k.Bottom, k.Devices, k.Refresh, k.Help, k.Quit},
 	}
 }
 
-// deviceKeys is the help shown while choosing a device.
-type deviceKeys keyMap
-
-func (k deviceKeys) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Choose, k.Close}
-}
-
-func (k deviceKeys) FullHelp() [][]key.Binding {
-	return [][]key.Binding{k.ShortHelp()}
+// shortHelp is the footer for what is on screen.
+func (m model) shortHelp() []key.Binding {
+	k := m.keys
+	switch {
+	case m.confirm != nil:
+		return []key.Binding{k.Yes, k.No}
+	case m.searching:
+		return []key.Binding{k.Submit, key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "type")), k.Cancel}
+	case m.overlay == overlayDevices:
+		return []key.Binding{k.Up, k.Down, key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "play here")), k.Close}
+	case m.overlay == overlayHelp:
+		return []key.Binding{key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "close help")), k.Quit}
+	}
+	v := m.view()
+	if v.kind == listQueue {
+		return []key.Binding{k.PlayPause, k.Next, k.Search, k.Playlists, k.Remove, k.Album, k.Devices, k.Help, k.Quit}
+	}
+	bindings := []key.Binding{k.Choose, k.Enqueue}
+	if v.kind == listPlaylist {
+		bindings = append(bindings, k.Remove)
+	}
+	if len(v.tabs) > 1 {
+		bindings = append(bindings, k.NextTab)
+	}
+	return append(bindings, k.Back, k.Search, k.PlayPause, k.Help, k.Quit)
 }

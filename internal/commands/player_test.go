@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"spotplay/internal/commands"
 	"spotplay/internal/testutil"
 )
 
@@ -105,61 +104,6 @@ func TestPlayerRequestErrors(t *testing.T) {
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			_, err := testutil.BuildRequest(tc.args)
-			assert.ErrorContains(t, err, tc.hint)
-		})
-	}
-}
-
-func TestPlayerRequestByNameMatchesCLI(t *testing.T) {
-	const id = "4uLU6hMCjMI75M1A2tKUQC"
-	for _, command := range []string{
-		"status",
-		"devices",
-		"transfer stereo",
-		"play",
-		"play spotify:album:" + id,
-		"pause",
-		"next",
-		"previous",
-		"volume 55",
-		"seek 12000",
-		"repeat track",
-		"shuffle on",
-		"queue",
-		"add spotify:track:" + id,
-	} {
-		t.Run(command, func(t *testing.T) {
-			fields := strings.Fields(command)
-			got, err := commands.PlayerRequest(fields[0], fields[1:]...)
-			require.NoError(t, err)
-			cli := fields
-			if fields[0] == "add" {
-				cli = append([]string{"queue"}, fields...)
-			}
-			want, err := testutil.BuildRequest(cli)
-			require.NoError(t, err)
-			assert.Equal(t, want, got)
-		})
-	}
-}
-
-func TestPlayerRequestByNameErrors(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		args []string
-		hint string
-	}{
-		{"stop", nil, "unknown player command"},
-		{"list", nil, "unknown player command"},
-		{"next", []string{"extra"}, "wrong number of arguments"},
-		{"volume", nil, "wrong number of arguments"},
-		{"play", []string{"a", "b"}, "wrong number of arguments"},
-		{"volume", []string{"101"}, "0 to 100"},
-		{"seek", []string{"-1"}, "nonnegative"},
-		{"add", []string{"spotify:album:4uLU6hMCjMI75M1A2tKUQC"}, "expected a Spotify URI"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := commands.PlayerRequest(tc.name, tc.args...)
 			assert.ErrorContains(t, err, tc.hint)
 		})
 	}

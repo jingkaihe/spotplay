@@ -20,8 +20,6 @@ import (
 type Options struct {
 	Input  io.Reader
 	Output *os.File
-	// Transport is the --transport setting, as for other commands.
-	Transport string
 	// Theme is auto, gruvbox-dark or gruvbox-light; see [ParseTheme].
 	Theme string
 	// ImageProtocol is auto, kitty, iterm2 or none.
@@ -54,7 +52,7 @@ func Run(ctx context.Context, opts Options) error {
 
 	profile := colorprofile.Detect(opts.Output, os.Environ())
 	cover, imageOutput := enableImages(opts.Output, imageSetting, profile, os.Getenv)
-	m := newModel(ctx, newSpotifyPlayer(opts.Transport), theme, cover, time.Now, spotify.ActiveCooldown)
+	m := newModel(ctx, newSpotifyPlayer(), theme, cover, time.Now, spotify.ActiveCooldown)
 	options := []tea.ProgramOption{tea.WithContext(ctx), tea.WithInput(opts.Input)}
 	if imageOutput != nil {
 		options = append(options, tea.WithOutput(imageOutput))

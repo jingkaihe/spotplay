@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -75,9 +77,27 @@ func TestHelpAndStatus(t *testing.T) {
 	}
 }
 
+func TestTUINeedsCookieLogin(t *testing.T) {
+	testutil.Home(t)
+	testutil.NoHTTP(t)
+	err := Run(context.Background(), []string{"tui"}, Streams{Out: io.Discard, Err: io.Discard})
+	assert.ErrorContains(t, err, "needs the web session login")
+
+	config, err := os.UserConfigDir()
+	require.NoError(t, err)
+	writeAuthStatusFixture(t, filepath.Join(config, "spotplay", "oauth.json"),
+		`{"client_id":"fixture","access_token":"a","refresh_token":"r","expires_at":"2030-01-01T00:00:00Z"}`)
+	err = Run(context.Background(), []string{"tui"}, Streams{Out: io.Discard, Err: io.Discard})
+	assert.ErrorContains(t, err, "--mode cookies", "OAuth alone isn't enough")
+}
+
 func TestTUIChecksSettingsAndTerminal(t *testing.T) {
 	testutil.Home(t)
 	testutil.NoHTTP(t)
+	config, err := os.UserConfigDir()
+	require.NoError(t, err)
+	writeAuthStatusFixture(t, filepath.Join(config, "spotplay", "sp_dc.json"),
+		`{"sp_dc":"fixture-cookie","access_token":"fixture-access","expires_at":"2030-01-01T00:00:00Z"}`)
 	for _, tc := range []struct {
 		args []string
 		env  map[string]string

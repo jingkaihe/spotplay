@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -25,6 +27,9 @@ type player interface {
 	Status(context.Context) (*playback, string, error)
 	Queue(context.Context) ([]item, string, error)
 	Devices(context.Context) ([]device, error)
+	// Read runs a read-only command, such as Read(ctx, "album", "tracks",
+	// "--", uri), and returns what 'spotplay --json' would print.
+	Read(ctx context.Context, args ...string) ([]byte, error)
 	// Send performs a write once. It is never retried: Spotify may have
 	// accepted it even if the reply was lost.
 	Send(context.Context, commands.Request) error
@@ -47,12 +52,16 @@ type device struct {
 	Volume         int // -1 when the device doesn't report it
 }
 
+// item is a track, episode, album, artist or playlist.
 type item struct {
 	URI, Type, Name string
 	Artists         []string
-	Album           string
+	ArtistURIs      []string // parallel to Artists; empty when unknown
+	Album, AlbumURI string
 	Duration        time.Duration
 	Images          []artwork
+	// Detail describes albums and playlists, e.g. "2026 · Single".
+	Detail string
 }
 
 type artwork struct {
@@ -70,19 +79,27 @@ type imageJSON struct {
 }
 
 type namedJSON struct {
-	Name   string      `json:"name"`
-	Images []imageJSON `json:"images"`
+	URI         string      `json:"uri"`
+	Name        string      `json:"name"`
+	DisplayName string      `json:"display_name"`
+	Images      []imageJSON `json:"images"`
 }
 
 type itemJSON struct {
-	URI        string      `json:"uri"`
-	Type       string      `json:"type"`
-	Name       string      `json:"name"`
-	DurationMS int64       `json:"duration_ms"`
-	Artists    []namedJSON `json:"artists"`
-	Album      namedJSON   `json:"album"`
-	Show       namedJSON   `json:"show"`
-	Images     []imageJSON `json:"images"`
+	URI         string      `json:"uri"`
+	Type        string      `json:"type"`
+	Name        string      `json:"name"`
+	DurationMS  int64       `json:"duration_ms"`
+	Artists     []namedJSON `json:"artists"`
+	Album       namedJSON   `json:"album"`
+	Show        namedJSON   `json:"show"`
+	Owner       namedJSON   `json:"owner"`
+	Images      []imageJSON `json:"images"`
+	AlbumType   string      `json:"album_type"`
+	ReleaseDate string      `json:"release_date"`
+	// Web API playlist pages wrap their entries.
+	Track *itemJSON `json:"track"`
+	Item  *itemJSON `json:"item"`
 }
 
 type deviceJSON struct {
@@ -130,23 +147,46 @@ func deviceType(raw string) string {
 }
 
 func (j *itemJSON) item() *item {
+	if j != nil && j.URI == "" {
+		if j.Track != nil {
+			return j.Track.item()
+		}
+		if j.Item != nil {
+			return j.Item.item()
+		}
+	}
 	if j == nil || j.URI == "" {
 		return nil
 	}
+	kind := j.Type
+	if parts := strings.Split(j.URI, ":"); len(parts) == 3 && parts[0] == "spotify" {
+		kind = parts[1]
+	}
 	it := &item{
 		URI:      j.URI,
-		Type:     j.Type,
+		Type:     kind,
 		Name:     clean(j.Name),
 		Album:    clean(j.Album.Name),
+		AlbumURI: j.Album.URI,
 		Duration: time.Duration(max(0, j.DurationMS)) * time.Millisecond,
 	}
 	for _, artist := range j.Artists {
 		if name := clean(artist.Name); name != "" {
 			it.Artists = append(it.Artists, name)
+			it.ArtistURIs = append(it.ArtistURIs, artist.URI)
 		}
 	}
 	if len(it.Artists) == 0 && j.Show.Name != "" {
 		it.Artists = []string{clean(j.Show.Name)} // Podcast episodes.
+	}
+	switch kind {
+	case "playlist":
+		if owner := clean(cmp.Or(j.Owner.DisplayName, j.Owner.Name)); owner != "" {
+			it.Detail = "by " + owner
+		}
+	case "album":
+		year, _, _ := strings.Cut(j.ReleaseDate, "-")
+		it.Detail = strings.Join(slices.DeleteFunc([]string{clean(year), albumType(j.AlbumType)}, func(s string) bool { return s == "" }), " · ")
 	}
 	for _, images := range [][]imageJSON{j.Album.Images, j.Images, j.Show.Images} {
 		for _, img := range images {
@@ -209,6 +249,62 @@ func parseQueue(data []byte) ([]item, error) {
 	return items, nil
 }
 
+// parsePage reads the entries of a list command: a page ({"items": [...]}),
+// a search result ({"tracks": {"items": [...]}}) or 'artist top'
+// ({"artist": {...}, "tracks": [...]}). more reports a further page.
+func parsePage(data []byte) (items []item, more bool, err error) {
+	if isNull(data) {
+		return nil, false, nil
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil {
+		return nil, false, errors.New("Spotify returned an unreadable list")
+	}
+	type page struct {
+		Items []*itemJSON     `json:"items"`
+		Next  json.RawMessage `json:"next"`
+	}
+	var p page
+	switch {
+	case top["items"] != nil:
+		err = json.Unmarshal(data, &p)
+	case len(top) == 2 && top["artist"] != nil:
+		err = json.Unmarshal(top["tracks"], &p.Items)
+	case len(top) == 1:
+		for _, section := range top {
+			err = json.Unmarshal(section, &p)
+		}
+	default:
+		err = errors.New("unexpected shape")
+	}
+	if err != nil {
+		return nil, false, errors.New("Spotify returned an unreadable list")
+	}
+	for _, entry := range p.Items {
+		if it := entry.item(); it != nil {
+			items = append(items, *it)
+		}
+	}
+	// Pathfinder marks a next page with true, the Web API with its URL.
+	next := string(bytes.TrimSpace(p.Next))
+	more = next != "" && next != "null" && next != "false" && next != `""`
+	return items, more, nil
+}
+
+func albumType(kind string) string {
+	switch strings.ToLower(kind) {
+	case "single":
+		return "Single"
+	case "compilation":
+		return "Compilation"
+	case "ep":
+		return "EP"
+	case "album":
+		return "Album"
+	}
+	return ""
+}
+
 func parseDevices(data []byte) ([]device, error) {
 	if isNull(data) {
 		return nil, nil
@@ -240,15 +336,14 @@ func clean(s string) string {
 }
 
 // spotifyPlayer drives Spotify exactly as the CLI commands do, including the
-// shared rate-limit cooldown.
+// shared rate-limit cooldown. The TUI needs the cookie login, whose backends
+// "auto" always picks.
 type spotifyPlayer struct {
-	transport string
-	http      *http.Client
+	http *http.Client
 }
 
-func newSpotifyPlayer(transport string) spotifyPlayer {
+func newSpotifyPlayer() spotifyPlayer {
 	return spotifyPlayer{
-		transport: transport,
 		http: &http.Client{
 			Timeout: coverFetchTimeout,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -261,14 +356,22 @@ func newSpotifyPlayer(transport string) spotifyPlayer {
 	}
 }
 
-func (p spotifyPlayer) read(ctx context.Context, name string) ([]byte, string, error) {
-	r, err := commands.PlayerRequest(name)
+func (p spotifyPlayer) read(ctx context.Context, args ...string) ([]byte, string, error) {
+	r, err := commands.Build(args...)
 	if err != nil {
 		return nil, "", err
 	}
+	if r.Method != http.MethodGet {
+		return nil, "", fmt.Errorf("%s is not a read", strings.Join(args, " "))
+	}
 	var notices bytes.Buffer
-	data, err := spotify.Execute(ctx, r, p.transport, false, &notices)
+	data, err := spotify.Execute(ctx, r, "auto", false, &notices)
 	return data, lastNotice(notices.String()), err
+}
+
+func (p spotifyPlayer) Read(ctx context.Context, args ...string) ([]byte, error) {
+	data, _, err := p.read(ctx, args...)
+	return data, err
 }
 
 func lastNotice(notices string) string {
@@ -303,7 +406,7 @@ func (p spotifyPlayer) Devices(ctx context.Context) ([]device, error) {
 }
 
 func (p spotifyPlayer) Send(ctx context.Context, r commands.Request) error {
-	_, err := spotify.Execute(ctx, r, p.transport, false, io.Discard)
+	_, err := spotify.Execute(ctx, r, "auto", false, io.Discard)
 	return err
 }
 

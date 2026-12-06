@@ -90,7 +90,13 @@ spotplay tui
 spotplay tui --theme gruvbox-light --image-protocol none
 ```
 
-`spotplay tui` shows what's playing with its cover art, the queue, and your devices. Control playback from the keyboard: space plays or pauses, `n` and `p` skip, ←/→ seek 10 seconds, `+`/`-` change the volume, `s` and `r` toggle shuffle and repeat, `d` picks a device, and `?` lists every key.
+`spotplay tui` shows what's playing with its cover art, the queue, and your devices, and lets you browse your music. It needs the web session login.
+
+- **Playback:** space plays or pauses, `n` and `p` skip, ←/→ seek 10 seconds, `+`/`-` change the volume, `s` and `r` toggle shuffle and repeat, and `d` picks a device.
+- **Browsing:** `/` searches songs, artists, albums and playlists (tab switches between them), and `L` lists your playlists. ↑/↓ or `j`/`k` move, enter opens an artist, album or playlist, or plays a song and carries on with the rest of the album, playlist or artist. `o` and `O` open a song's album or artist, and esc goes back.
+- **Editing:** `a` adds a song to the queue, and `x` removes it from the queue or, after you confirm with `y`, from the playlist you're browsing.
+
+Press `?` to list every key.
 
 The gruvbox theme follows your terminal's light or dark background unless you choose `--theme gruvbox-dark` or `gruvbox-light`. Cover art uses the Kitty graphics protocol in Kitty and Ghostty and inline images in iTerm2. It's detected over SSH too, but not inside tmux or other multiplexers; `--image-protocol` overrides detection, and `none` turns it off.
 
