@@ -110,7 +110,42 @@ func TestOutputViews(t *testing.T) {
 	for _, tc := range []struct {
 		view, data string
 		want       []string
-	}{{"status", "", []string{"No active playback"}}, {"status", `{"device":{"name":"Desk"},"is_playing":true,"item":{"name":"Song","duration_ms":80000},"progress_ms":15000}`, []string{"Playing on Desk", "Song", "0:15 / 1:20"}}, {"devices", `{"devices":[{"id":"desk","name":"Speaker","is_active":true}]}`, []string{"desk", "Speaker", "active"}}, {"contains", `[false,true]`, []string{"false", "id1", "true", "id2"}}, {"page", `{"items":[null,{"track":{"name":"Liked"}},{"item":{"name":"In playlist"}}],"next":"more"}`, []string{"(unavailable)", "Liked", "In playlist", "--offset 3"}}, {"queue", `{"currently_playing":{"name":"First"},"queue":[{"name":"Later"}]}`, []string{"Now", "First", "Later"}}} {
+	}{
+		{view: "status", want: []string{"No active playback"}},
+		{
+			view: "status",
+			data: `{
+                "device": {"name": "Desk"},
+                "is_playing": true,
+                "item": {"name": "Song", "duration_ms": 80000},
+                "progress_ms": 15000
+            }`,
+			want: []string{"Playing on Desk", "Song", "0:15 / 1:20"},
+		},
+		{
+			view: "devices",
+			data: `{"devices":[{"id":"desk","name":"Speaker","is_active":true}]}`,
+			want: []string{"desk", "Speaker", "active"},
+		},
+		{
+			view: "contains",
+			data: `[false, true]`,
+			want: []string{"false", "id1", "true", "id2"},
+		},
+		{
+			view: "page",
+			data: `{
+                "items": [null, {"track":{"name":"Liked"}}, {"item":{"name":"In playlist"}}],
+                "next": "more"
+            }`,
+			want: []string{"(unavailable)", "Liked", "In playlist", "--offset 3"},
+		},
+		{
+			view: "queue",
+			data: `{"currently_playing":{"name":"First"},"queue":[{"name":"Later"}]}`,
+			want: []string{"Now", "First", "Later"},
+		},
+	} {
 		var out bytes.Buffer
 		err := render(&out, request{View: tc.view, Query: url.Values{"uris": {"id1,id2"}}}, []byte(tc.data), false)
 		if err != nil {
