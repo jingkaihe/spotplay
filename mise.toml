@@ -1,0 +1,38 @@
+[tools]
+go = "1.27.3"
+
+[env]
+GOTOOLCHAIN = "local"
+
+[tasks.deps]
+description = "Download the pinned Go module dependencies"
+run = "go mod download"
+
+[tasks.tidy]
+description = "Update go.mod and go.sum after changing imports"
+run = "go mod tidy"
+
+[tasks.fmt]
+description = "Format Go sources"
+run = "go fmt ./..."
+
+[tasks.fmt-check]
+description = "Check formatting without modifying files"
+run = 'files=$(gofmt -l .) || exit 1; if [ -n "$files" ]; then printf "%s\n" "$files"; exit 1; fi'
+
+[tasks.test]
+description = "Run the offline test suite with the race detector"
+run = "go test -race ./..."
+
+[tasks.vet]
+description = "Run Go static checks"
+run = "go vet ./..."
+
+[tasks.build]
+description = "Build the spotplay executable at the project root"
+run = "go build -o spotplay ."
+
+[tasks.check]
+description = "Check formatting, verify modules, test, vet, and build"
+depends = ["fmt-check", "test", "vet", "build"]
+run = "go mod verify"

@@ -1,113 +1,88 @@
 # spotplay
 
-A Go remote control for Spotify Connect devices, not an audio player. In cookie mode, playback uses Spotify’s **private Connect protocol**, not the public Player API. Search, library, and playlists still use the Web API because those operations aren’t part of Connect.
+Control Spotify from your terminal: search for music, manage your library and playlists, and control playback on a Spotify Connect device. Spotplay is a remote control, not an audio player. It signs in with **Spotify OAuth**.
 
 ## Build
 
-Requires Go 1.25 or later. From this directory:
+From a checkout, use [mise](https://mise.jdx.dev/) to install the pinned Go 1.27.3 toolchain and build the CLI:
 
 ```sh
-go build -o spotplay .
+mise trust       # after reviewing mise.toml
+mise install
+mise run deps
+mise run build
 ./spotplay help
 ```
 
-Alternatively, `go install .` installs `spotplay` in your Go bin directory. The examples below use the local binary.
+## Sign in
 
-## Sign in using your existing Spotify login in Chrome
-
-After the [one-time Spotify app setup](#oauth-app-setup), run:
-
-```sh
-SPOTPLAY_CLIENT_ID='your-client-id' ./spotplay auth --browser chrome --profile Default
-./spotplay devices
-```
-
-This opens Spotify’s **OAuth consent page** in the selected Chrome profile. If Spotify recognizes your existing login, approve access without signing in again. Spotplay receives an authorization code, not the browser’s `sp_dc` cookie. For a different profile directory, use e.g. `--profile 'Profile 1'`. To open the link yourself instead, use `auth --mode oauth`.
-
-Spotplay does not use Chrome DevTools Protocol (CDP), read Chrome’s cookie database, decrypt cookies, or install a browser extension. Existing spotplay web sessions from older releases remain usable until their cached access token expires. `./spotplay auth` checks that legacy cache offline; `./spotplay auth status` reports the selected credential source.
-
-### Which protocol does a command use?
-
-| Command | Cookie mode (default transport) | OAuth or explicit access token |
-| --- | --- | --- |
-| Devices, status, playback, transfer, queue | Private Connect State | Public Player API |
-| Library, search, playlists | Public Web API | Public Web API |
-
-To select a transport explicitly, put `--transport connect` or `--transport web` **before** the command. With `connect`, unsupported catalog commands fail locally. There is no automatic public API fallback on private protocol errors.
-
-Connect reads fetch `/connect-state/v1/cluster`. To send a command, spotplay opens a Spotify Dealer WebSocket, registers a hidden, non-playing observer, sends the command to the chosen device, then unregisters. The device and queue JSON is normalized to the CLI’s existing output format. Spotify can change this unofficial protocol or reject a particular session. If your integration already has a Spotify-issued client token, `SPOTPLAY_CONNECT_CLIENT_TOKEN` can supply the optional private-service header; it does not replace user authentication.
-
-### Signed in, but getting HTTP 429?
-
-Login and request quotas are separate. A successful login followed by HTTP 429 means Spotify is throttling the API request; it does not mean you need to log in again. The response alone doesn’t tell you whether the limit is specific to your account, the application, or an endpoint.
-
-```sh
-./spotplay auth status           # Offline: effective credential source and any known cooldown
-./spotplay --wait library list    # Wait for the cooldown; retry a rate-limited read at most once
-```
-
-After a 429, spotplay records Spotify’s `Retry-After` deadline (or uses 30 seconds if no usable header is supplied). Until then, even a command on another transport such as `devices` fails locally without sending another request. The deadline survives process exits and rebuilds; no token or cookie is stored with it. If Spotify issues another 429 after the deadline, the new deadline applies. Don’t run a retry loop. If cookie-mode requests are persistently rate limited even after waiting, OAuth with your own developer app is the supported integration and is also subject to quota.
-
-## OAuth app setup
-
-1. Open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), choose **Create app**, enter a name and description, and select **Web API**. A personal development-mode app currently requires a Premium app owner. If using another Spotify account to test, add it in the app’s **Users Management** settings.
-2. Under **Redirect URIs**, add and **save this exact value**: `http://127.0.0.1:43821/callback`. Use the numeric loopback address, not `localhost`. Copy the app’s **Client ID** from Settings; you do **not** need the client secret.
-3. Run:
+1. Create an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) and select **Web API**. For a development-mode app, Spotify requires a Premium app owner. Add any additional test accounts under **Users Management**.
+2. Register and save this exact **Redirect URI**: `http://127.0.0.1:43821/callback`. Use `127.0.0.1`, not `localhost`. Copy the **Client ID**; you don’t need the client secret.
+3. Run the command below. Open the URL it prints **on the same computer**, approve access in your browser, and leave the CLI running until it confirms login.
 
    ```sh
-   unset SPOTPLAY_SP_DC SPOTPLAY_COOKIE_FILE SPOTPLAY_ACCESS_TOKEN
-   SPOTPLAY_CLIENT_ID='your-client-id' ./spotplay auth --mode oauth
+   SPOTPLAY_CLIENT_ID='your-client-id' ./spotplay auth
    ```
 
-4. Open the printed URL **on the same computer**, sign in to Spotify, and approve the permissions. Keep the CLI running until it confirms login. Then run `./spotplay devices` or `./spotplay search "Daft Punk"`. Login uses [Authorization Code with PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow); future commands refresh the token automatically. No repeated Client ID export is required.
-
-`./spotplay auth login` remains a backward-compatible alias for `./spotplay auth --mode oauth`. OAuth credentials are stored in `spotplay/oauth.json` under the OS user config directory, with owner-only permissions on Unix.
-
-### Existing credentials
-
-For API commands, `SPOTPLAY_ACCESS_TOKEN` takes precedence and must be an already-authorized bearer token. For compatibility with older versions, `SPOTPLAY_SP_DC` or `SPOTPLAY_COOKIE_FILE` can still select a matching, unexpired spotplay cache entry. Neither can create or renew a session. Unset all three overrides to use the saved OAuth account.
-
-### Sign out
-
-`./spotplay auth logout` removes the dedicated browser profile and **both** local token caches (web session and OAuth). It does not touch your personal browser profile, delete a cookie file you supplied, unset shell variables, or revoke authorization at Spotify. To revoke OAuth authorization, remove the app from your [Spotify account](https://www.spotify.com/account/apps/).
-
-## Use it
-
-Open Spotify on a phone, desktop, or speaker before trying playback. Use a URI from search results or a Spotify share URL (quote URLs that contain shell metacharacters).
+Spotplay uses [Authorization Code with PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow). After sign-in it stores the OAuth credential in the OS user config directory under `spotplay/oauth.json` (owner-only permissions on Unix) and automatically refreshes it. You don’t need to keep exporting the client ID. If you used cookie auth in an older release, sign in once with OAuth; existing OAuth users don’t need to sign in again.
 
 ```sh
-./spotplay search --type track --limit 5 'Daft Punk'
+./spotplay auth status    # Local status, token expiry, and any API cooldown; no network request
+./spotplay auth logout    # Delete local credentials, not your Spotify browser session
+```
+
+To revoke access at Spotify as well, remove the app from your [account’s app settings](https://www.spotify.com/account/apps/).
+
+## Everyday commands
+
+Open Spotify on a phone, computer, or speaker before controlling playback. If no device appears, start playback there once. Player control generally requires Premium and a device that permits remote commands.
+
+```sh
+./spotplay search --limit 5 'Daft Punk'
 ./spotplay devices
 ./spotplay transfer DEVICE_ID
 ./spotplay play spotify:track:3n3Ppam7vgaVa1iaRUc9Lp
-./spotplay status
 ./spotplay queue add spotify:track:3n3Ppam7vgaVa1iaRUc9Lp
 ./spotplay queue
 ./spotplay pause
 
 ./spotplay library save spotify:track:3n3Ppam7vgaVa1iaRUc9Lp
-./spotplay library contains spotify:track:3n3Ppam7vgaVa1iaRUc9Lp
 ./spotplay library list --limit 10
-./spotplay playlist create 'Evening listening'   # private by default
+./spotplay playlist create 'Evening listening'
 ./spotplay playlist add PLAYLIST_ID spotify:track:3n3Ppam7vgaVa1iaRUc9Lp
-./spotplay playlist items PLAYLIST_ID
 ./spotplay --json playlist list
 ```
 
-Use `./spotplay help` for volume, seek, shuffle, repeat, remove, and other commands. Put the global `--json` before the command and command-specific flags before positional arguments. Paging commands accept `--limit` and `--offset`. Successful empty responses are `null` in JSON mode.
+Use `./spotplay help` for all commands or `./spotplay help playlist` for a group. Put global flags before the command and command-specific flags before positional arguments. The queue supports listing and appending; playlists also support removing items.
 
-### API limits worth knowing
+## Web API or private Connect?
 
-- Playback control requires Premium and a non-restricted Connect device. If no device is listed, open the Spotify app and start playing there once. You can target a specific device, e.g. `./spotplay play --device DEVICE_ID`.
-- The public queue API can **show and append**, but not remove, clear, or reorder queued items. Spotplay doesn’t simulate those operations by skipping songs.
-- Playlist writes require permission on the target playlist; some development-mode endpoints also restrict which playlists can be read. An HTTP 403 may indicate insufficient scopes, a restricted device, or [development-mode restrictions](https://developer.spotify.com/documentation/web-api/concepts/quota-modes).
-- `--wait` is read-only. Spotplay does not replay playback or library/playlist writes, which could otherwise enqueue or add the same item twice.
+Both transports use the **same OAuth login**. The default (`auto`) uses Spotify’s public Web API for all commands. To explicitly use the unofficial private Connect protocol for playback, devices, transfer, or the queue:
+
+```sh
+./spotplay --transport connect devices
+./spotplay --transport connect play --device DEVICE_ID
+```
+
+Search, library, and playlists require the Web API. Private Connect uses Connect State and, for writes, a Dealer WebSocket. Spotify may change the protocol or reject an OAuth token there; spotplay reports the error instead of silently switching transports. If your integration already has a Spotify-issued client token, `SPOTPLAY_CONNECT_CLIENT_TOKEN` can supply the optional Connect header; it is not a substitute for OAuth.
+
+## Settings
+
+Global settings use **flag > environment > YAML > default** precedence. Spotplay optionally reads `spotplay/config.yaml` under the OS user config directory (on macOS: `~/Library/Application Support/spotplay/config.yaml`). Use `--config FILE` or `SPOTPLAY_CONFIG` to choose another file.
+
+| Flag / YAML key | Environment variable | Default |
+| --- | --- | --- |
+| `--client-id` / `client-id` | `SPOTPLAY_CLIENT_ID` | Unset; required at login |
+| `--transport` / `transport` | `SPOTPLAY_TRANSPORT` | `auto`; also `web` or `connect` |
+| `--json` / `json` | `SPOTPLAY_JSON` | `false` |
+| `--wait` / `wait` | `SPOTPLAY_WAIT` | `false` |
+
+The settings file is optional and is **not** a token store. A minimal example is `client-id: "your-client-id"`.
+
+## Rate limits
+
+HTTP 429 means Spotify is throttling requests, not that login failed. Spotplay records the `Retry-After` deadline and shares it across CLI invocations and both transports. Check `./spotplay auth status` offline, or run `./spotplay --wait library list` to wait and retry a rate-limited read at most once. Writes are never replayed automatically.
 
 ## Development
 
-```sh
-go test -race ./...
-go vet ./...
-```
-
-The tests use synthetic credentials and local fixtures; no Spotify account, Chrome installation, or network access is needed once Go modules are downloaded.
+Run `mise run check` for formatting checks, race tests, vet, module verification, and a build. `mise tasks` lists individual tasks, including `fmt` and `tidy`. Go modules are pinned in `go.mod` and `go.sum`; tests use synthetic credentials and do not require a Spotify account.
