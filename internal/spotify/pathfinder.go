@@ -47,6 +47,7 @@ const (
 	pfGetTrack        = "e7b1bf4e95cb3d733d48b442f93006e9712fd504e8b88d7a82e6e3bac9306a6b"
 	pfArtistOverview  = "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7"
 	pfGetAlbum        = "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f"
+	pfPodcastEpisodes = "3539d746cf882f3909660de40b4ef472b3f5893a0761d617c282541de5d412c5"
 
 	// pfLikedSongsURI is the universal "Liked Songs" alias playlist the web
 	// player uses for saved tracks.
@@ -144,6 +145,9 @@ func callCatalog(ctx context.Context, client *http.Client, token string, r comma
 	case r.Method == http.MethodGet && catalogPathID(r.Path, "/albums/", "/tracks", "album") != "":
 		limit, offset := pageParams(r)
 		return c.albumTracks(ctx, catalogPathID(r.Path, "/albums/", "/tracks", "album"), limit, offset)
+	case r.Method == http.MethodGet && catalogPathID(r.Path, "/shows/", "/episodes", "show") != "":
+		limit, offset := pageParams(r)
+		return c.showEpisodes(ctx, catalogPathID(r.Path, "/shows/", "/episodes", "show"), limit, offset)
 	case r.Method == http.MethodGet && (r.Path == "/me/tracks" || r.Path == "/me/albums" ||
 		r.Path == "/me/shows" || r.Path == "/me/episodes" || r.Path == "/me/audiobooks"):
 		return c.library(ctx, r)
@@ -298,10 +302,37 @@ func pfTrackItem(d objectMap) objectMap {
 	if plays, ok := playerNumber(d["playcount"]); ok {
 		item["playcount"] = plays
 	}
-	if publisher := text(d["publisher"]); publisher != "" {
-		item["show"] = objectMap{"name": publisher}
+	// Episodes name their podcast in podcastV2.
+	if show := object(object(d["podcastV2"])["data"]); show != nil {
+		ref := pfEntityRef(text(show["uri"]))
+		ref["name"] = text(show["name"])
+		if publisher := pfPublisher(show); publisher != "" {
+			ref["publisher"] = publisher
+		}
+		if images := pfImages(show); images != nil {
+			ref["images"] = images
+		}
+		item["show"] = ref
+	}
+	if publisher := pfPublisher(d); publisher != "" {
+		if item["type"] == "show" {
+			item["publisher"] = publisher
+		} else if item["show"] == nil {
+			item["show"] = objectMap{"name": publisher}
+		}
+	}
+	if iso := text(object(d["releaseDate"])["isoString"]); len(iso) >= 10 {
+		item["release_date"] = iso[:10]
 	}
 	return item
+}
+
+// pfPublisher reads a publisher given as a name or as {"name": ...}.
+func pfPublisher(d objectMap) string {
+	if name := text(d["publisher"]); name != "" {
+		return name
+	}
+	return text(object(d["publisher"])["name"])
 }
 
 // pfEntityRef returns the uri, id and type of a well-formed Spotify URI, or

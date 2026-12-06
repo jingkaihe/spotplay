@@ -74,6 +74,52 @@ func (c *pfClient) albumTracks(ctx context.Context, id string, limit, offset int
 	return json.Marshal(out)
 }
 
+// showEpisodes reads one page of a podcast's episodes, newest first, as the
+// podcast page does.
+func (c *pfClient) showEpisodes(ctx context.Context, id string, limit, offset int) ([]byte, error) {
+	vars := objectMap{
+		"uri":    "spotify:show:" + id,
+		"offset": offset,
+		"limit":  limit,
+		// Ratings are only shown to logged-in listeners of the podcast.
+		"includeEpisodeContentRatingsV2": false,
+	}
+	data, err := c.query(ctx, "queryPodcastEpisodes", vars, pfPodcastEpisodes)
+	if err != nil {
+		return nil, err
+	}
+	var raw objectMap
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, errors.New("Spotify catalog returned an invalid response")
+	}
+	union := object(object(raw["data"])["podcastUnionV2"])
+	if text(union["__typename"]) != "Podcast" {
+		return nil, errors.New("podcast not found")
+	}
+	show := pfEntityRef(text(union["uri"]))
+	show["name"] = text(union["name"])
+	episodes := object(union["episodesV2"])
+	items := []objectMap{}
+	for _, v := range array(episodes["items"]) {
+		item := pfTrackItem(object(object(object(v)["entity"])["data"]))
+		if item == nil {
+			continue
+		}
+		if item["show"] == nil {
+			item["show"] = maps.Clone(show)
+		}
+		items = append(items, item)
+	}
+	out := objectMap{"items": items}
+	if total, ok := playerNumber(episodes["totalCount"]); ok {
+		out["total"] = total
+		if int64(offset+len(items)) < total && len(items) > 0 {
+			out["next"] = true
+		}
+	}
+	return json.Marshal(out)
+}
+
 // artistAlbums lists the releases on the artist page: albums, then singles
 // and compilations. The page may not list every release of a prolific artist.
 func (c *pfClient) artistAlbums(ctx context.Context, id string, limit, offset int) ([]byte, error) {

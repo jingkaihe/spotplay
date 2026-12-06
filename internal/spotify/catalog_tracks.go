@@ -175,13 +175,13 @@ func (c *pfClient) track(ctx context.Context, id string) (objectMap, error) {
 	return pfTrackItem(union), nil
 }
 
-// pfDecorateBatch bounds one decorateContextTracks request. The web player
-// decorates whole queues at once; 50 keeps each response modest.
+// pfDecorateBatch bounds one decorate request. The web player decorates
+// whole queues at once; 50 keeps each response modest.
 const pfDecorateBatch = 50
 
-// trackCache keeps decorated tracks for the life of the process, so a session
-// that keeps reading the same playback, like the TUI, looks each track up once.
-// Callers only read the cached maps.
+// trackCache keeps decorated tracks and episodes for the life of the process,
+// so a session that keeps reading the same playback, like the TUI, looks each
+// one up once. Callers only read the cached maps.
 type trackCache struct {
 	mu     sync.Mutex
 	tracks map[string]objectMap
@@ -227,12 +227,22 @@ func (c *trackCache) store(tracks map[string]objectMap) {
 // decorateTracks looks up track metadata (no play counts) for many URIs in as
 // few requests as possible. Unknown tracks are left out of the result.
 func (c *pfClient) decorateTracks(ctx context.Context, uris []string) (map[string]objectMap, error) {
+	return c.decorate(ctx, uris, "decorateContextTracks", "tracks", "Track")
+}
+
+// decorateEpisodes is decorateTracks for podcast episodes, which the web
+// player decorates with the same persisted query under another name.
+func (c *pfClient) decorateEpisodes(ctx context.Context, uris []string) (map[string]objectMap, error) {
+	return c.decorate(ctx, uris, "decorateContextEpisodesOrChapters", "episodes", "Episode")
+}
+
+func (c *pfClient) decorate(ctx context.Context, uris []string, op, field, typename string) (map[string]objectMap, error) {
 	found, uris := c.tracks.lookup(uris)
 	fresh := make(map[string]objectMap, len(uris))
 	defer func() { c.tracks.store(fresh) }()
 	for start := 0; start < len(uris); start += pfDecorateBatch {
 		batch := uris[start:min(start+pfDecorateBatch, len(uris))]
-		data, err := c.query(ctx, "decorateContextTracks", objectMap{"uris": batch}, pfDecorateTracks)
+		data, err := c.query(ctx, op, objectMap{"uris": batch}, pfDecorateTracks)
 		if err != nil {
 			return nil, err
 		}
@@ -240,9 +250,9 @@ func (c *pfClient) decorateTracks(ctx context.Context, uris []string) (map[strin
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return nil, errors.New("Spotify catalog returned an invalid response")
 		}
-		for _, v := range array(object(raw["data"])["tracks"]) {
+		for _, v := range array(object(raw["data"])[field]) {
 			d := object(v)
-			if text(d["__typename"]) != "Track" {
+			if text(d["__typename"]) != typename {
 				continue // NotFound placeholders keep the positions of unknown URIs.
 			}
 			if item := pfTrackItem(d); item != nil {
@@ -275,19 +285,31 @@ func decoratePlayerTracks(ctx context.Context, c *pfClient, data []byte, notices
 			items = append(items, item)
 		}
 	}
-	var uris []string
+	// Tracks and episodes are looked up separately, once each.
+	uris := map[string][]string{}
 	seen := map[string]bool{}
 	for _, item := range items {
-		uri := text(item["uri"])
-		if item["type"] == "track" && !seen[uri] {
+		uri, kind := text(item["uri"]), text(item["type"])
+		if (kind == "track" || kind == "episode") && !seen[uri] {
 			seen[uri] = true
-			uris = append(uris, uri)
+			uris[kind] = append(uris[kind], uri)
 		}
 	}
-	if len(uris) == 0 {
-		return data, nil
+	found := map[string]objectMap{}
+	var err error
+	for _, lookup := range []struct {
+		kind     string
+		decorate func(context.Context, []string) (map[string]objectMap, error)
+	}{{"track", c.decorateTracks}, {"episode", c.decorateEpisodes}} {
+		if len(uris[lookup.kind]) == 0 {
+			continue
+		}
+		var details map[string]objectMap
+		if details, err = lookup.decorate(ctx, uris[lookup.kind]); err != nil {
+			break // Don't send another request after a failure, e.g. a 429.
+		}
+		maps.Copy(found, details)
 	}
-	found, err := c.decorateTracks(ctx, uris)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -297,6 +319,8 @@ func decoratePlayerTracks(ctx context.Context, c *pfClient, data []byte, notices
 			_ = saveCooldown(limit.until, time.Now())
 		}
 		fmt.Fprintf(notices, "spotplay: showing playback without track details: %v\n", err)
+	}
+	if len(found) == 0 {
 		return data, nil
 	}
 	for _, item := range items {

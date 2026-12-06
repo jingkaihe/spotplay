@@ -141,6 +141,107 @@ func TestCatalogArtistAlbums(t *testing.T) {
 	assert.JSONEq(t, `{"items": [], "total": 3}`, string(data))
 }
 
+const showURI = "spotify:show:79CkJF3UJTHFV8Dse3Oy0P"
+
+// podcastEpisodesFixture is the shape of a live queryPodcastEpisodes reply, trimmed.
+const podcastEpisodesFixture = `{"data": {"podcastUnionV2": {
+  "__typename": "Podcast", "uri": "spotify:show:79CkJF3UJTHFV8Dse3Oy0P", "name": "Huberman Lab",
+  "episodesV2": {"totalCount": 464, "items": [
+    {"uid": "u1", "entity": {"data": {
+      "__typename": "Episode", "uri": "spotify:episode:5yGbbE0ISfTXNEJqwbLB9j", "name": "Essentials: Fitness",
+      "duration": {"totalMilliseconds": 2236437}, "releaseDate": {"isoString": "2026-12-03T09:00:00Z"},
+      "contentRating": {"label": "NONE"},
+      "coverArt": {"sources": [{"url": "https://i.scdn.co/image/episode", "width": 640, "height": 640}]},
+      "podcastV2": {"data": {"__typename": "Podcast", "uri": "spotify:show:79CkJF3UJTHFV8Dse3Oy0P",
+        "name": "Huberman Lab", "publisher": {"name": "Scicomm Media"}}}
+    }}},
+    {"uid": "u2", "entity": {"data": {
+      "__typename": "Episode", "uri": "spotify:episode:4JIM6biMG5CQDsSMQFwG3O", "name": "Master Your Sleep",
+      "duration": {"totalMilliseconds": 4756767}
+    }}}
+  ]}
+}}}`
+
+func TestCatalogShowEpisodes(t *testing.T) {
+	client := pfFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
+		op, vars := pfOperation(t, r)
+		assert.Equal(t, "queryPodcastEpisodes", op)
+		assert.Equal(t, map[string]any{
+			"uri": showURI, "offset": 20.0, "limit": 2.0, "includeEpisodeContentRatingsV2": false,
+		}, vars)
+		fmt.Fprint(w, podcastEpisodesFixture)
+	})
+	r := catalogRequest(t, "podcast", "episodes", "--limit=2", "--offset=20", showURI)
+	data, err := callCatalog(t.Context(), client, "fixture-token", r)
+	require.NoError(t, err)
+	var page struct {
+		Items []objectMap `json:"items"`
+		Total float64     `json:"total"`
+		Next  bool        `json:"next"`
+	}
+	require.NoError(t, json.Unmarshal(data, &page))
+	require.Len(t, page.Items, 2)
+	assert.Equal(t, 464.0, page.Total)
+	assert.True(t, page.Next)
+	first := page.Items[0]
+	assert.Equal(t, "episode", first["type"])
+	assert.Equal(t, "2026-12-03", first["release_date"])
+	assert.Equal(t, 2236437.0, first["duration_ms"])
+	assert.Equal(t, "Scicomm Media", object(first["show"])["publisher"])
+	// Episodes without their own podcast details get the podcast's.
+	assert.Equal(t, map[string]any{
+		"uri": showURI, "id": "79CkJF3UJTHFV8Dse3Oy0P", "type": "show", "name": "Huberman Lab",
+	}, page.Items[1]["show"])
+
+	var out bytes.Buffer
+	require.NoError(t, Render(&out, r, data, false))
+	assert.Regexp(t, "Master Your Sleep +Huberman Lab +spotify:episode:4JIM6biMG5CQDsSMQFwG3O", out.String())
+}
+
+func TestCatalogShowEpisodesNotFound(t *testing.T) {
+	client := pfFixtureServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data": {"podcastUnionV2": {"__typename": "NotFound"}}}`)
+	})
+	_, err := callCatalog(t.Context(), client, "fixture-token", catalogRequest(t, "show", "episodes", showURI))
+	assert.EqualError(t, err, "podcast not found")
+}
+
+func TestCatalogPodcastSearch(t *testing.T) {
+	client := pfFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch op, _ := pfOperation(t, r); op {
+		case "searchPodcasts":
+			fmt.Fprint(w, `{"data": {"searchV2": {"podcasts": {"items": [{"__typename": "PodcastResponseWrapper", "data": {
+				"__typename": "Podcast", "uri": "spotify:show:79CkJF3UJTHFV8Dse3Oy0P", "name": "Huberman Lab",
+				"publisher": {"name": "Scicomm Media"}, "mediaType": "MIXED"
+			}}]}}}}`)
+		case "searchEpisodes":
+			fmt.Fprint(w, `{"data": {"searchV2": {"episodes": {"items": [{"__typename": "EpisodeResponseWrapper", "data": {
+				"__typename": "Episode", "uri": "spotify:episode:4JIM6biMG5CQDsSMQFwG3O", "name": "Master Your Sleep",
+				"releaseDate": {"isoString": "2021-01-11T13:05:00Z"},
+				"podcastV2": {"data": {"uri": "spotify:show:79CkJF3UJTHFV8Dse3Oy0P", "name": "Huberman Lab"}}
+			}}]}}}}`)
+		}
+	})
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"search", "--type", "podcast", "huberman"}, "Huberman Lab +Scicomm Media +spotify:show:"},
+		{[]string{"search", "--type", "episode", "sleep"}, "Master Your Sleep +Huberman Lab +spotify:episode:"},
+	} {
+		r := catalogRequest(t, tc.args...)
+		data, err := callCatalog(t.Context(), client, "fixture-token", r)
+		require.NoError(t, err)
+		var out bytes.Buffer
+		require.NoError(t, Render(&out, r, data, false))
+		assert.Regexp(t, tc.want, out.String())
+	}
+	data, err := callCatalog(t.Context(), client, "fixture-token", catalogRequest(t, "search", "--type", "episode", "sleep"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"release_date":"2021-01-11"`)
+	assert.Contains(t, string(data), `"show":{"id":"79CkJF3UJTHFV8Dse3Oy0P","name":"Huberman Lab","type":"show"`)
+}
+
 func TestWebAPIBrowsePassesThrough(t *testing.T) {
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +252,7 @@ func TestWebAPIBrowsePassesThrough(t *testing.T) {
 	for _, args := range [][]string{
 		{"album", "tracks", fixtureAlbumURI},
 		{"artist", "albums", "4tZwfgrHOc3mvqYlEYSvVi"},
+		{"show", "episodes", showURI},
 	} {
 		_, err := callWebAPI(t.Context(), srv.Client(), srv.URL+"/v1", "oauth-token", catalogRequest(t, args...))
 		require.NoError(t, err, strings.Join(args, " "))
@@ -158,6 +260,7 @@ func TestWebAPIBrowsePassesThrough(t *testing.T) {
 	assert.Equal(t, []string{
 		"/v1/albums/4aawyAB9vmqN3uQ7FjRGTy/tracks?limit=50&offset=0",
 		"/v1/artists/4tZwfgrHOc3mvqYlEYSvVi/albums?include_groups=album%2Csingle%2Ccompilation&limit=20&offset=0",
+		"/v1/shows/79CkJF3UJTHFV8Dse3Oy0P/episodes?limit=20&offset=0",
 	}, paths)
 }
 

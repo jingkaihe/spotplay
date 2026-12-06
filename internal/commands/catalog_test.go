@@ -39,6 +39,9 @@ func TestCatalogRequest(t *testing.T) {
 		{[]string{"artist", "albums", "spotify:artist:" + catalogID}, "GET", "/artists/" + catalogID + "/albums", "page", url.Values{"include_groups": {"album,single,compilation"}, "limit": {"20"}, "offset": {"0"}}, ""},
 		{[]string{"artist", "albums", "--limit=50", "--offset=20", share + "artist/" + catalogID}, "GET", "/artists/" + catalogID + "/albums", "page", url.Values{"include_groups": {"album,single,compilation"}, "limit": {"50"}, "offset": {"20"}}, ""},
 		{[]string{"album", "tracks", catalogAlbum}, "GET", "/albums/" + catalogID + "/tracks", "page", url.Values{"limit": {"50"}, "offset": {"0"}}, ""},
+		{[]string{"search", "--type", "podcast", "huberman"}, "GET", "/search", "search:shows", url.Values{"q": {"huberman"}, "type": {"show"}, "limit": {"5"}, "offset": {"0"}}, ""},
+		{[]string{"show", "episodes", "spotify:show:" + catalogID}, "GET", "/shows/" + catalogID + "/episodes", "page", url.Values{"limit": {"20"}, "offset": {"0"}}, ""},
+		{[]string{"podcast", "episodes", "--limit=50", "--offset=20", share + "show/" + catalogID + "?si=x"}, "GET", "/shows/" + catalogID + "/episodes", "page", url.Values{"limit": {"50"}, "offset": {"20"}}, ""},
 		{[]string{"album", "tracks", "--limit=10", "--offset=50", share + "album/" + catalogID + "?si=x"}, "GET", "/albums/" + catalogID + "/tracks", "page", url.Values{"limit": {"10"}, "offset": {"50"}}, ""},
 		{[]string{"library", "list"}, "GET", "/me/tracks", "page", url.Values{"limit": {"20"}, "offset": {"0"}}, ""},
 		{[]string{"library", "list", "--type", "album", "--limit", "50", "--offset=3"}, "GET", "/me/albums", "page", url.Values{"limit": {"50"}, "offset": {"3"}}, ""},
@@ -113,6 +116,8 @@ func TestCatalogRequestErrors(t *testing.T) {
 		{"artist albums --limit=51 " + catalogID, "limit"},
 		{"album", "expected"}, {"album tracks", "accepts 1 arg"}, {"album tracks " + catalogTrack, "album ID"},
 		{"album tracks --limit=0 " + catalogID, "limit"}, {"album tracks --offset=-1 " + catalogID, "offset"},
+		{"show", "expected"}, {"show episodes", "accepts 1 arg"}, {"show episodes " + catalogEpisode, "expected a show ID"},
+		{"podcast episodes --limit=51 " + catalogID, "limit"}, {"search --type podcasts x", "--type"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			r, err := testutil.BuildRequest(strings.Fields(tc.command))

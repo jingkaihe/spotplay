@@ -49,13 +49,23 @@ func TestDecoratePlayerTracksQueue(t *testing.T) {
 	pfFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		op, vars := pfOperation(t, r)
-		assert.Equal(t, "decorateContextTracks", op)
-		// Unique track URIs only, in queue order; episodes are not tracks.
-		assert.Equal(t, []any{fixtureTrackURI, fixtureTrackURI2}, vars["uris"])
-		writeJSON(t, w, map[string]any{"data": map[string]any{"tracks": []any{
-			decoratedTrack(fixtureTrackURI, "Catalog title"),
-			map[string]any{"__typename": "NotFound"},
-		}}})
+		switch op {
+		case "decorateContextTracks":
+			// Unique track URIs only, in queue order.
+			assert.Equal(t, []any{fixtureTrackURI, fixtureTrackURI2}, vars["uris"])
+			writeJSON(t, w, map[string]any{"data": map[string]any{"tracks": []any{
+				decoratedTrack(fixtureTrackURI, "Catalog title"),
+				map[string]any{"__typename": "NotFound"},
+			}}})
+		case "decorateContextEpisodesOrChapters":
+			// Episodes need their own query, which rejects track URIs.
+			assert.Equal(t, []any{"spotify:episode:e"}, vars["uris"])
+			writeJSON(t, w, map[string]any{"data": map[string]any{"episodes": []any{
+				map[string]any{"__typename": "NotFound"},
+			}}})
+		default:
+			assert.Failf(t, "unexpected operation", "%s", op)
+		}
 	})
 	snapshot := `{
 		"currently_playing": {"uri": "` + fixtureTrackURI + `", "type": "track", "name": "", "duration_ms": 5},
@@ -69,7 +79,7 @@ func TestDecoratePlayerTracksQueue(t *testing.T) {
 	data, err := decoratePlayerTracks(t.Context(), newPFClient("fixture-token"), []byte(snapshot), &notices)
 	require.NoError(t, err)
 	assert.Empty(t, notices.String())
-	assert.Equal(t, 1, requests)
+	assert.Equal(t, 2, requests)
 	var view struct {
 		Current map[string]any   `json:"currently_playing"`
 		Queue   []map[string]any `json:"queue"`
@@ -140,6 +150,56 @@ func TestTrackCacheStartsOverWhenFull(t *testing.T) {
 	none.store(map[string]objectMap{"a": {}})
 }
 
+func TestDecoratePlayerEpisodes(t *testing.T) {
+	const episode = "spotify:episode:4JIM6biMG5CQDsSMQFwG3O"
+	pfFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
+		op, _ := pfOperation(t, r)
+		assert.Equal(t, "decorateContextEpisodesOrChapters", op)
+		fmt.Fprint(w, `{"data": {"episodes": [{
+			"__typename": "Episode", "uri": "`+episode+`", "name": "Master Your Sleep",
+			"duration": {"totalMilliseconds": 4756767},
+			"coverArt": {"sources": [{"url": "https://i.scdn.co/image/episode", "width": 640, "height": 640}]},
+			"podcastV2": {"data": {"__typename": "Podcast", "uri": "spotify:show:79CkJF3UJTHFV8Dse3Oy0P",
+				"name": "Huberman Lab", "publisher": {"name": "Scicomm Media"}}}
+		}]}}`)
+	})
+	snapshot := `{"item":{"uri":"` + episode + `","type":"episode","name":""},"is_playing":true}`
+	var notices bytes.Buffer
+	data, err := decoratePlayerTracks(t.Context(), newPFClient("fixture-token"), []byte(snapshot), &notices)
+	require.NoError(t, err)
+	assert.Empty(t, notices.String())
+	var view struct {
+		Item map[string]any `json:"item"`
+	}
+	require.NoError(t, json.Unmarshal(data, &view))
+	assert.Equal(t, "Master Your Sleep", view.Item["name"])
+	assert.Equal(t, 4756767.0, view.Item["duration_ms"])
+	assert.Equal(t, map[string]any{
+		"uri": "spotify:show:79CkJF3UJTHFV8Dse3Oy0P", "id": "79CkJF3UJTHFV8Dse3Oy0P", "type": "show",
+		"name": "Huberman Lab", "publisher": "Scicomm Media",
+	}, view.Item["show"])
+}
+
+func TestDecoratePlayerKeepsTrackDetailsWhenEpisodesFail(t *testing.T) {
+	testutil.Home(t)
+	pfFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if op, _ := pfOperation(t, r); op == "decorateContextTracks" {
+			writeJSON(t, w, map[string]any{"data": map[string]any{"tracks": []any{
+				decoratedTrack(fixtureTrackURI, "Catalog title"),
+			}}})
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"errors":[{"message":"PersistedQueryNotFound"}]}`)
+	})
+	snapshot := `{"currently_playing":{"uri":"` + fixtureTrackURI + `","type":"track"},"queue":[{"uri":"spotify:episode:e","type":"episode"}]}`
+	var notices bytes.Buffer
+	data, err := decoratePlayerTracks(t.Context(), newPFClient("fixture-token"), []byte(snapshot), &notices)
+	require.NoError(t, err)
+	assert.Contains(t, notices.String(), "PersistedQueryNotFound")
+	assert.Contains(t, string(data), "Catalog title")
+}
+
 func TestDecoratePlayerTracksBatches(t *testing.T) {
 	var sizes []int
 	pfFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -195,7 +255,7 @@ func TestDecoratePlayerTracksSkipsWithoutTracks(t *testing.T) {
 	for _, snapshot := range []string{
 		"null",
 		`{"devices":[{"id":"desk"}]}`,
-		`{"currently_playing":{"uri":"spotify:episode:e","type":"episode"},"queue":[]}`,
+		`{"currently_playing":{"uri":"spotify:show:s","type":"show"},"queue":[]}`,
 	} {
 		data, err := decoratePlayerTracks(t.Context(), newPFClient("fixture-token"), []byte(snapshot), &bytes.Buffer{})
 		require.NoError(t, err)

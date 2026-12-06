@@ -62,6 +62,8 @@ spotplay track info spotify:track:3n3Ppam7vgaVa1iaRUc9Lp 0DiWol3AO6WpXZgp0goxAV
 spotplay artist top spotify:artist:4tZwfgrHOc3mvqYlEYSvVi
 spotplay artist albums spotify:artist:4tZwfgrHOc3mvqYlEYSvVi
 spotplay album tracks spotify:album:2noRn2Aes5aoNVsU6iWThc
+spotplay search --type podcast huberman
+spotplay podcast episodes spotify:show:79CkJF3UJTHFV8Dse3Oy0P
 spotplay devices
 spotplay transfer DEVICE_ID
 spotplay play spotify:track:3n3Ppam7vgaVa1iaRUc9Lp
@@ -77,7 +79,7 @@ spotplay playlist add PLAYLIST_ID spotify:track:3n3Ppam7vgaVa1iaRUc9Lp
 spotplay --json playlist list
 ```
 
-`track info` looks up to 50 tracks at once; with the web session login it also shows their play counts. `artist top` lists the tracks on an artist's Popular list with play counts and needs the web session login, because Spotify no longer offers artist top tracks to OAuth apps. `play --context` starts a track and carries on with the rest of its album, playlist or artist. `queue remove` takes tracks out of the upcoming queue, including those coming up from the album or playlist that's playing; the Web API can't do this, so with OAuth it needs `--transport connect`.
+`track info` looks up to 50 tracks at once; with the web session login it also shows their play counts. `artist top` lists the tracks on an artist's Popular list with play counts and needs the web session login, because Spotify no longer offers artist top tracks to OAuth apps. `search --type podcast` (or `show`) finds podcasts and `--type episode` their episodes; `podcast episodes` lists a podcast's episodes, newest first. `play --context` starts a track and carries on with the rest of its album, playlist or artist. `queue remove` takes tracks out of the upcoming queue, including those coming up from the album or playlist that's playing; the Web API can't do this, so with OAuth it needs `--transport connect`.
 
 Run `spotplay help` to list commands, or `spotplay help playlist items` for a specific command. Global flags work before or after the command, and command flags can appear before or after positional arguments. Use `--` before arguments that start with a dash. Run `spotplay completion --help` for shell completion setup.
 

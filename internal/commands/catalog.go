@@ -35,7 +35,7 @@ func (p pageOptions) query() (url.Values, error) {
 }
 
 func newSearchCommand(run requestRunner) *cobra.Command {
-	const kinds = "track, album, artist, playlist, show, episode, or audiobook"
+	const kinds = "track, album, artist, playlist, show (or podcast), episode, or audiobook"
 	var kind string
 	page := pageOptions{limit: 5, maxLimit: 10, maxOffset: 1000}
 	cmd := requestCommand("search TERMS...", "Search Spotify's catalog", nil, run, func(args []string) (Request, error) {
@@ -43,7 +43,10 @@ func newSearchCommand(run requestRunner) *cobra.Command {
 		if err != nil {
 			return Request{}, err
 		}
+		kind := kind
 		switch kind {
+		case "podcast":
+			kind = "show" // Spotify's name for a podcast.
 		case "track", "album", "artist", "playlist", "show", "episode", "audiobook":
 		default:
 			return Request{}, fmt.Errorf("invalid --type %q (choose %s)", kind, kinds)
@@ -144,11 +147,38 @@ func newAlbumCommand(run requestRunner) *cobra.Command {
 	return cmd
 }
 
+func newShowCommand(run requestRunner) *cobra.Command {
+	cmd := commandGroup("show", "Look up podcasts")
+	cmd.Aliases = []string{"podcast"}
+	page := pageOptions{limit: 20, minLimit: 1, maxLimit: 50}
+	episodes := requestCommand("episodes SHOW", "List a podcast's episodes, newest first", cobra.ExactArgs(1), run, func(args []string) (Request, error) {
+		q, err := page.query()
+		if err != nil {
+			return Request{}, err
+		}
+		id, err := catalogID(args[0], "show")
+		if err != nil {
+			return Request{}, err
+		}
+		return Request{Method: http.MethodGet, Path: "/shows/" + id + "/episodes", Query: q, View: "page"}, nil
+	})
+	episodes.Long = "List a podcast's episodes, newest first, with their release dates. " +
+		"SHOW accepts a Spotify URI, open.spotify.com URL, or bare show ID; find one with " +
+		"'spotplay search --type podcast'."
+	page.register(episodes.Flags())
+	cmd.AddCommand(episodes)
+	return cmd
+}
+
 // catalogID validates a URI, URL or bare ID of one kind and returns its ID.
 func catalogID(raw, kind string) (string, error) {
 	uri, err := SpotifyURI(raw, kind, kind)
 	if err != nil {
-		return "", fmt.Errorf("expected an %s ID, URI, or URL: %w", kind, err)
+		article := "a"
+		if strings.ContainsRune("aeiou", rune(kind[0])) {
+			article = "an"
+		}
+		return "", fmt.Errorf("expected %s %s ID, URI, or URL: %w", article, kind, err)
 	}
 	return strings.TrimPrefix(uri, "spotify:"+kind+":"), nil
 }
