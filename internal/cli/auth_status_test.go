@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"spotplay/internal/testutil"
 )
 
@@ -22,14 +25,10 @@ func authStatusTestHome(t *testing.T) {
 func authStatusOutput(t *testing.T, jsonMode bool) string {
 	t.Helper()
 	var out strings.Builder
-	if err := authStatus(&out, jsonMode); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, authStatus(&out, jsonMode))
 	text := out.String()
 	for _, private := range []string{"canary-", "browser-", os.Getenv("HOME")} {
-		if strings.Contains(text, private) {
-			t.Fatal("status disclosed private fixture data")
-		}
+		require.NotContains(t, text, private, "status disclosed private fixture data")
 	}
 	return text
 }
@@ -51,21 +50,16 @@ func checkAuthStatus(t *testing.T, want statusExpectation) {
 	}
 	decoder := json.NewDecoder(strings.NewReader(authStatusOutput(t, true)))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&report); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, decoder.Decode(&report))
 	got := statusExpectation{
 		source:     report.Source,
 		expiry:     report.Expiry,
 		issue:      report.Issue,
 		configured: report.Configured,
 	}
-	if got != want {
-		t.Fatalf("JSON credential status: got %+v, want %+v", got, want)
-	}
-	if report.Validation != "not checked" || report.Cooldown.State != "none" {
-		t.Fatalf("unexpected validation %q or cooldown %q", report.Validation, report.Cooldown.State)
-	}
+	require.Equal(t, want, got, "JSON credential status")
+	require.Equal(t, "not checked", report.Validation)
+	require.Equal(t, "none", report.Cooldown.State)
 
 	state := "not configured"
 	if want.configured {
@@ -85,36 +79,25 @@ func checkAuthStatus(t *testing.T, want statusExpectation) {
 		lines = append(lines, want.issue)
 	}
 	lines = append(lines, "Spotify API cooldown: none")
-	if got := authStatusOutput(t, false); got != strings.Join(lines, "\n")+"\n" {
-		t.Errorf("unexpected human status: %s", got)
-	}
+	assert.Equal(t, strings.Join(lines, "\n")+"\n", authStatusOutput(t, false), "human status")
 }
 
 func writeAuthStatusFixture(t *testing.T, path, contents string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
 }
 
 func TestAuthStatusMissing(t *testing.T) {
 	authStatusTestHome(t)
 	checkAuthStatus(t, statusExpectation{source: "not configured"})
 	config, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cache, err := os.UserCacheDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, base := range []string{config, cache} {
-		if _, err := os.Stat(filepath.Join(base, "spotplay")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatal("status should not create config or cache directories")
-		}
+		_, err = os.Stat(filepath.Join(base, "spotplay"))
+		require.ErrorIs(t, err, os.ErrNotExist, "status should not create config or cache directories")
 	}
 }
 
@@ -122,9 +105,7 @@ func TestAuthStatusCredential(t *testing.T) {
 	authStatusTestHome(t)
 	t.Setenv("SPOTPLAY_ACCESS_TOKEN", "canary-override")
 	config, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	path := filepath.Join(config, "spotplay", "oauth.json")
 	writeAuthStatusFixture(t, path, "canary-broken-json")
 	checkAuthStatus(t, statusExpectation{source: "OAuth", issue: "Saved OAuth credential is unreadable or invalid."})
@@ -141,9 +122,7 @@ func TestAuthStatusCredential(t *testing.T) {
 func TestAuthStatusCooldown(t *testing.T) {
 	authStatusTestHome(t)
 	cache, err := os.UserCacheDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	deadline := time.Now().Add(time.Hour).UTC().Truncate(time.Millisecond)
 	marker := filepath.Join(cache, "spotplay", "web-api-backoff", strconv.FormatInt(deadline.UnixMilli(), 10))
 	writeAuthStatusFixture(t, marker, "")
@@ -151,31 +130,26 @@ func TestAuthStatusCooldown(t *testing.T) {
 	var report struct {
 		Cooldown authCooldownStatus `json:"api_cooldown"`
 	}
-	if err := json.Unmarshal([]byte(authStatusOutput(t, true)), &report); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(authStatusOutput(t, true)), &report))
 	got := report.Cooldown
-	if got.State != "active" || got.Until == nil || !got.Until.Equal(deadline) || got.RetryAfterSeconds <= 0 {
-		t.Fatalf("unexpected structured cooldown: %+v", got)
-	}
+	require.Equal(t, "active", got.State)
+	require.NotNil(t, got.Until)
+	// A zero delta requires the same instant, like time.Time.Equal.
+	require.WithinDuration(t, deadline, *got.Until, 0)
+	require.Positive(t, got.RetryAfterSeconds)
 	human := authStatusOutput(t, false)
-	if !strings.Contains(human, "Spotify API cooldown: active until "+deadline.Format(time.RFC3339Nano)) ||
-		!strings.Contains(human, "seconds remaining") {
-		t.Fatal("human status did not report the active cooldown")
-	}
+	require.Contains(t, human, "Spotify API cooldown: active until "+deadline.Format(time.RFC3339Nano))
+	require.Contains(t, human, "seconds remaining")
 	for _, want := range []string{"Wait the full delay", "persists", "spotplay help auth"} {
-		if !strings.Contains(got.Advice, want) || !strings.Contains(human, want) {
-			t.Errorf("cooldown advice missing %q", want)
-		}
+		assert.Contains(t, got.Advice, want)
+		assert.Contains(t, human, want)
 	}
 }
 
 func TestAuthStatusSPDC(t *testing.T) {
 	authStatusTestHome(t)
 	config, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	path := filepath.Join(config, "spotplay", "sp_dc.json")
 	writeAuthStatusFixture(t, path, `{"sp_dc":"canary-cookie","access_token":"canary-access","expires_at":"2030-01-01T00:00:00Z"}`)
 	checkAuthStatus(t, statusExpectation{source: "sp_dc", configured: true, expiry: "2030-01-01T00:00:00Z"})
@@ -186,11 +160,9 @@ func TestAuthStatusSPDC(t *testing.T) {
 func TestDescribeAuthCooldown(t *testing.T) {
 	now := time.Unix(1600000000, 0).UTC()
 	deadline := now.Add(2*time.Second + time.Millisecond)
-	if got := describeAuthCooldown(now, deadline, nil); got.RetryAfterSeconds != 3 {
-		t.Fatal("rounded the cooldown down")
-	}
-	got := describeAuthCooldown(now, deadline, errors.New("canary-private-path"))
-	if got.State != "unknown" || strings.Contains(got.Advice, "canary-") {
-		t.Fatal("did not safely report unreadable cooldown")
-	}
+	got := describeAuthCooldown(now, deadline, nil)
+	require.Equal(t, int64(3), got.RetryAfterSeconds, "rounded the cooldown down")
+	got = describeAuthCooldown(now, deadline, errors.New("canary-private-path"))
+	require.Equal(t, "unknown", got.State, "did not safely report unreadable cooldown")
+	require.NotContains(t, got.Advice, "canary-", "did not safely report unreadable cooldown")
 }

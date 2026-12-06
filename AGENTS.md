@@ -32,4 +32,4 @@ Use **mise** at the project root. `mise.toml` pins Go **1.27.3** and GoReleaser 
 
 ## Conventions
 
-Write readable, idiomatic Go; break up long lines and nested literals. Use offline fixtures: never read real accounts, log secrets, or commit credentials. When changing flags or auth behavior, update CLI help, tests, and the README together. Use one-line signed-off commits: `git commit -sm 'Subject'`.
+Write readable, idiomatic Go; break up long lines and nested literals. Use offline fixtures: never read real accounts, log secrets, or commit credentials. Write test checks with testify: `require` for setup and anything later lines depend on, `assert` for independent checks, and only `assert` inside HTTP handlers, transports, and goroutines. When changing flags or auth behavior, update CLI help, tests, and the README together. Use one-line signed-off commits: `git commit -sm 'Subject'`.

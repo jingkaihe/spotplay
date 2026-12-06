@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func Home(t *testing.T) {
@@ -23,10 +26,10 @@ func Home(t *testing.T) {
 		t.Setenv("SPOTPLAY_"+key, "")
 	}
 	for _, resolve := range []func() (string, error){os.UserConfigDir, os.UserCacheDir} {
+		const msg = "test configuration and cache must be under the temporary home"
 		dir, err := resolve()
-		if err != nil || !strings.HasPrefix(dir, home+string(os.PathSeparator)) {
-			t.Fatal("test configuration and cache must be under the temporary home")
-		}
+		require.NoError(t, err, msg)
+		require.True(t, strings.HasPrefix(dir, home+string(os.PathSeparator)), msg)
 	}
 }
 
@@ -39,7 +42,7 @@ func NoHTTP(t *testing.T) {
 	old := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = old })
 	http.DefaultTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Error("offline command attempted an HTTP request")
+		assert.Fail(t, "offline command attempted an HTTP request")
 		return nil, errors.New("network disabled")
 	})
 }

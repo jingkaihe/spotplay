@@ -1,12 +1,12 @@
 package config
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/spf13/pflag"
+	"github.com/stretchr/testify/require"
 
 	"spotplay/internal/testutil"
 )
@@ -15,28 +15,21 @@ func loadArgs(t *testing.T, args ...string) (Settings, error) {
 	t.Helper()
 	fs := pflag.NewFlagSet("spotplay", pflag.ContinueOnError)
 	Register(fs)
-	if err := fs.Parse(args); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, fs.Parse(args))
 	return Load(fs)
 }
 
 func writeFixture(t *testing.T, path, data string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, []byte(data), 0600))
 }
 
 func checkFile(t *testing.T, path, want string) {
 	t.Helper()
 	got, err := os.ReadFile(path)
-	if err != nil || string(got) != want {
-		t.Fatalf("%s: got %q, %v; want %q", path, got, err, want)
-	}
+	require.NoError(t, err)
+	require.Equal(t, want, string(got), "contents of %s", path)
 }
 
 func TestPrecedence(t *testing.T) {
@@ -44,26 +37,21 @@ func TestPrecedence(t *testing.T) {
 	check := func(want Settings, args ...string) {
 		t.Helper()
 		got, err := loadArgs(t, args...)
-		if err != nil || got != want {
-			t.Fatalf("%v: got %#v, %v; want %#v", args, got, err, want)
-		}
+		require.NoError(t, err)
+		require.Equal(t, want, got)
 	}
 	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "spotplay", "config.toml")
 	check(Settings{Path: path, Transport: "auto", AuthMode: "cookies"})
-	if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Load created a settings directory: %v", err)
-	}
+	_, err := os.Stat(filepath.Dir(path))
+	require.ErrorIs(t, err, os.ErrNotExist, "Load created a settings directory")
 	base, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	legacy := filepath.Join(base, "spotplay", "config.yaml")
 	const legacyData = "client-id: fixture-legacy\nwait: true\n"
 	writeFixture(t, legacy, legacyData)
 	check(Settings{Path: legacy, Transport: "auto", ClientID: "fixture-legacy", Wait: true, AuthMode: "cookies"})
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Load migrated legacy settings: %v", err)
-	}
+	_, err = os.Stat(path)
+	require.ErrorIs(t, err, os.ErrNotExist, "Load migrated legacy settings")
 	const data = "transport = 'connect'\nclient-id = 'fixture-file'\njson = true\n"
 	writeFixture(t, path, data)
 	check(Settings{Path: path, Transport: "connect", ClientID: "fixture-file", JSON: true, AuthMode: "cookies"})
@@ -77,9 +65,8 @@ func TestPrecedence(t *testing.T) {
 	checkFile(t, legacy, legacyData)
 
 	writeFixture(t, path, legacyData)
-	if _, err := loadArgs(t); err == nil {
-		t.Fatal("accepted YAML as TOML or fell back on a parse error")
-	}
+	_, err = loadArgs(t)
+	require.Error(t, err, "accepted YAML as TOML or fell back on a parse error")
 }
 
 func TestAuthMode(t *testing.T) {
@@ -88,9 +75,8 @@ func TestAuthMode(t *testing.T) {
 	check := func(want string, args ...string) {
 		t.Helper()
 		settings, err := loadArgs(t, args...)
-		if err != nil || settings.AuthMode != want {
-			t.Fatalf("%v: auth mode = %q, %v; want %q", args, settings.AuthMode, err, want)
-		}
+		require.NoError(t, err)
+		require.Equal(t, want, settings.AuthMode)
 	}
 	writeFixture(t, path, "auth-mode = 'cookies'\n")
 	check("cookies")
@@ -100,9 +86,8 @@ func TestAuthMode(t *testing.T) {
 	check("cookies")
 	t.Setenv("SPOTPLAY_AUTH_MODE", "oauth")
 	check("cookies", "--auth-mode=cookies")
-	if _, err := loadArgs(t, "--auth-mode=spdc"); err == nil || err.Error() != "auth-mode must be cookies or oauth" {
-		t.Fatalf("old auth mode: %v", err)
-	}
+	_, err := loadArgs(t, "--auth-mode=spdc")
+	require.EqualError(t, err, "auth-mode must be cookies or oauth")
 }
 
 func TestDefaultWithoutAbsoluteXDG(t *testing.T) {
@@ -111,9 +96,8 @@ func TestDefaultWithoutAbsoluteXDG(t *testing.T) {
 	for _, xdg := range []string{"", "relative"} {
 		t.Setenv("XDG_CONFIG_HOME", xdg)
 		s, err := loadArgs(t)
-		if err != nil || s.Path != want {
-			t.Fatalf("XDG_CONFIG_HOME=%q: got %q, %v; want %q", xdg, s.Path, err, want)
-		}
+		require.NoError(t, err, "XDG_CONFIG_HOME=%q", xdg)
+		require.Equal(t, want, s.Path, "XDG_CONFIG_HOME=%q", xdg)
 	}
 }
 
@@ -123,23 +107,20 @@ func TestExplicitConfig(t *testing.T) {
 	t.Chdir(dir)
 	path := filepath.Join(dir, "settings.yaml")
 	t.Setenv("SPOTPLAY_CONFIG", path)
-	if _, err := loadArgs(t); err == nil {
-		t.Fatal("explicit missing SPOTPLAY_CONFIG was ignored")
-	}
+	_, err := loadArgs(t)
+	require.Error(t, err, "explicit missing SPOTPLAY_CONFIG was ignored")
 	writeFixture(t, path, "client-id: fixture\n")
-	if _, err := loadArgs(t, "--config", "missing.toml"); err == nil {
-		t.Fatal("explicit missing config was ignored")
-	}
+	_, err = loadArgs(t, "--config", "missing.toml")
+	require.Error(t, err, "explicit missing config was ignored")
 	s, err := loadArgs(t)
-	if err != nil || s.Path != path || s.ClientID != "fixture" {
-		t.Fatalf("SPOTPLAY_CONFIG: got %#v, %v", s, err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, path, s.Path)
+	require.Equal(t, "fixture", s.ClientID)
 	writeFixture(t, "other.toml", "client-id = 'another'\n")
 	s, err = loadArgs(t, "--config", "other.toml")
-	if err != nil || s.Path != filepath.Join(dir, "other.toml") || s.ClientID != "another" {
-		t.Fatalf("--config: got %#v, %v", s, err)
-	}
-	if _, err := loadArgs(t, "--transport", "unknown"); err == nil {
-		t.Fatal("accepted invalid transport")
-	}
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(dir, "other.toml"), s.Path)
+	require.Equal(t, "another", s.ClientID)
+	_, err = loadArgs(t, "--transport", "unknown")
+	require.Error(t, err, "accepted invalid transport")
 }

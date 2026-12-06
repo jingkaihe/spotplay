@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"spotplay/internal/testutil"
 )
 
@@ -35,9 +38,7 @@ func TestAuthDispatchCLI(t *testing.T) {
 		{[]string{"search", "help"}, "not signed in"},
 	} {
 		err := Run(context.Background(), tc.args, Streams{Out: io.Discard, Err: io.Discard})
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%v: got %v, want %q", tc.args, err, tc.want)
-		}
+		assert.ErrorContains(t, err, tc.want, "args %q", tc.args)
 	}
 }
 
@@ -66,9 +67,8 @@ func TestHelpAndStatus(t *testing.T) {
 	} {
 		var out bytes.Buffer
 		err := Run(context.Background(), tc.args, Streams{Out: &out, Err: io.Discard})
-		if err != nil || !strings.Contains(out.String(), tc.want) {
-			t.Errorf("%v: output %q, error %v", tc.args, out.String(), err)
-		}
+		assert.NoError(t, err, "args %q", tc.args)
+		assert.Contains(t, out.String(), tc.want, "args %q", tc.args)
 	}
 }
 
@@ -87,9 +87,8 @@ func TestHelpAndCompletionIgnoreConfig(t *testing.T) {
 		args := strings.Fields(tc.command)
 		var out bytes.Buffer
 		err := Run(t.Context(), args, Streams{Out: &out, Err: io.Discard})
-		if err != nil || !strings.Contains(out.String(), tc.want) {
-			t.Errorf("%v: output %.240q, error %v; want %q", args, out.String(), err, tc.want)
-		}
+		assert.NoError(t, err, "args %q", args)
+		assert.Contains(t, out.String(), tc.want, "args %q", args)
 	}
 }
 
@@ -99,10 +98,9 @@ func TestPersistentFlagPrecedence(t *testing.T) {
 	t.Setenv("SPOTPLAY_JSON", "true")
 	var out bytes.Buffer
 	args := []string{"auth", "--json=false", "status"}
-	if err := Run(t.Context(), args, Streams{Out: &out, Err: io.Discard}); err != nil ||
-		!strings.Contains(out.String(), "Credential source: not configured") {
-		t.Fatalf("%v: output %q, error %v", args, out.String(), err)
-	}
+	require.NoError(t, Run(t.Context(), args, Streams{Out: &out, Err: io.Discard}))
+	require.Contains(t, out.String(), "Credential source: not configured",
+		"--json=false did not override SPOTPLAY_JSON")
 }
 
 func TestVersion(t *testing.T) {
@@ -118,12 +116,10 @@ func TestVersion(t *testing.T) {
 		var out bytes.Buffer
 		err := Run(context.Background(), args, Streams{Out: &out, Err: io.Discard})
 		got := out.String()
-		if err != nil || !strings.HasPrefix(got, "spotplay ") || !strings.Contains(got, runtime.Version()) {
-			t.Errorf("%v: output %q, error %v", args, got, err)
-		}
+		assert.NoError(t, err, "args %q", args)
+		assert.True(t, strings.HasPrefix(got, "spotplay "), "args %q: output %q", args, got)
+		assert.Contains(t, got, runtime.Version(), "args %q", args)
 	}
 	err := Run(context.Background(), []string{"version", "extra"}, Streams{Out: io.Discard, Err: io.Discard})
-	if err == nil || !strings.Contains(err.Error(), "unknown command") {
-		t.Errorf("version extra: got %v", err)
-	}
+	assert.ErrorContains(t, err, "unknown command")
 }
