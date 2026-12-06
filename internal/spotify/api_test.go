@@ -78,6 +78,33 @@ func TestSearchToQueue(t *testing.T) {
 		}
 	}
 }
+func TestWriteIgnoresOpaqueSuccessBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		io.WriteString(w, "GQ2a7fXk1v")
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	const uri = "spotify:track:3n3Ppam7vgaVa1iaRUc9Lp"
+	for _, args := range [][]string{{"queue", "add", uri}, {"next"}} {
+		r, err := commands.Player(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := callAPI(ctx, spotifyHTTP(), srv.URL, "example-token", r)
+		if err != nil || b != nil {
+			t.Fatalf("%v: body %q, error %v", args, b, err)
+		}
+		var out bytes.Buffer
+		if err := Render(&out, r, b, false); err != nil || out.String() != "OK\n" {
+			t.Fatalf("%v: output %q, error %v", args, out.String(), err)
+		}
+	}
+	read := commands.Request{Method: http.MethodGet, Path: "/me/player/queue", View: "queue"}
+	if _, err := callAPI(ctx, spotifyHTTP(), srv.URL, "example-token", read); err == nil {
+		t.Fatal("expected invalid JSON error for a read")
+	}
+}
 func TestAPIErrors(t *testing.T) {
 	for _, tc := range []struct {
 		code int

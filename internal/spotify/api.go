@@ -104,6 +104,12 @@ func callAPI(ctx context.Context, client *http.Client, base, token string, r com
 	}
 	b = bytes.TrimSpace(b)
 	if len(b) != 0 && !json.Valid(b) {
+		// Spotify documents 204 for player writes such as queue add, but may
+		// answer 200 with an opaque plain-text body. The status already
+		// confirms the write, and reporting an error would invite a retry.
+		if r.Method != http.MethodGet {
+			return nil, nil
+		}
 		return nil, errors.New("Spotify returned an invalid JSON response")
 	}
 	return b, nil
