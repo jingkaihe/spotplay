@@ -340,26 +340,32 @@ func TestProfileUntrustedPreferences(t *testing.T) {
 func TestProfileFailedPreferenceCommit(t *testing.T) {
 	privateTestHome(t)
 	dir := profileTestDir(t)
+	cache, err := cookieCachePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := cookieCache{Key: "previous-key", Session: profileTestSession("fixture-previous")}
+	if err := storeCookieToken(cache, previous); err != nil {
+		t.Fatal(err)
+	}
 	var created string
 	signIn := func(_ context.Context, _ string, path string, _ io.Writer) (webSession, error) {
 		created = path
-		// Refuse to overwrite this unrelated directory, even when the cache write
-		// already succeeded. Roll back the newly signed-in profile and token.
+		// A failed settings commit must not displace the previously cached token.
 		if err := os.Mkdir(filepath.Join(dir, profileSettings), 0700); err != nil {
 			t.Fatal(err)
 		}
 		return profileTestSession("fixture"), nil
 	}
-	err := authRunWith(context.Background(), []string{"--interactive"}, io.Discard, authLogins{profile: signIn})
+	ctx := context.Background()
+	err = authRunWith(ctx, []string{"--interactive"}, io.Discard, authLogins{profile: signIn})
 	if err == nil || created == "" {
 		t.Fatal("expected settings commit failure")
 	}
 	profileTestMissing(t, created)
-	cache, err := cookieCachePath()
-	if err != nil {
-		t.Fatal(err)
+	if token, err := cachedSession(ctx, previous.Key); err != nil || token != previous.Session.Token {
+		t.Fatal("failed sign-in displaced the previous session")
 	}
-	profileTestMissing(t, cache)
 	if err := profileLogout(io.Discard); err == nil {
 		t.Fatal("logout accepted settings directory")
 	}

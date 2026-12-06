@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"time"
 )
 
 const profileSettings = "auth.json"
@@ -259,10 +258,11 @@ func authRun(ctx context.Context, args []string, out io.Writer) error {
 }
 
 type profileBrowserSignIn func(context.Context, string, string, io.Writer) (webSession, error)
+type cookieMint func(context.Context, string) (webSession, error)
 
 type authLogins struct {
 	profile profileBrowserSignIn
-	cookie  func(context.Context, string) (webSession, error)
+	cookie  cookieMint
 	oauth   func(context.Context, io.Writer) error
 }
 
@@ -319,7 +319,11 @@ func authRunWith(ctx context.Context, args []string, out io.Writer, logins authL
 			return err
 		}
 		if cookie != "" {
-			return loginExplicitCookie(ctx, cookie, out, logins.cookie)
+			if err := cacheExplicitCookie(ctx, cookie, logins.cookie); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(out, "Using a cached spotplay session for the supplied cookie.")
+			return err
 		}
 	}
 	r, err := profileRoot(true)
@@ -339,7 +343,7 @@ func authRunWith(ctx context.Context, args []string, out io.Writer, logins authL
 			return err
 		}
 	} else {
-		if err := profileSignIn(ctx, r, *browser, out, logins.profile); err != nil {
+		if err := profileSignIn(ctx, r, old, out, logins.profile); err != nil {
 			return err
 		}
 	}
@@ -353,7 +357,7 @@ func authRunWith(ctx context.Context, args []string, out io.Writer, logins authL
 		}
 	}
 	if *mode == "cookies" {
-		_, err = fmt.Fprintln(out, "Signed in to Spotify using a dedicated "+*browser+" profile.")
+		_, err = fmt.Fprintln(out, "Signed in to Spotify using a dedicated Chrome profile.")
 	}
 	return err
 }
@@ -370,39 +374,9 @@ func confirmCachedCookie(ctx context.Context, out io.Writer) error {
 	return err
 }
 
-// An explicitly supplied cookie uses a temporary Chrome profile and never
-// replaces the selected login mode or dedicated profile on disk.
-func loginExplicitCookie(ctx context.Context, cookie string, out io.Writer,
-	mint func(context.Context, string) (webSession, error),
-) error {
-	key := cookieKey(cookie)
-	_, err := cachedSession(ctx, key)
-	if errors.Is(err, errNoCachedSession) {
-		path, err := profileCachePath()
-		if err != nil {
-			return err
-		}
-		s, err := mint(ctx, cookie)
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if !s.usable(time.Now().Add(time.Minute)) {
-			return errors.New("Chrome did not return a usable signed-in Spotify session")
-		}
-		if err := storeCookieToken(path, cookieCache{Key: key, Session: s}); err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(out, "Using a cached spotplay session for the supplied cookie.")
-	return err
-}
-
-func profileSignIn(ctx context.Context, r *os.Root, browser string, out io.Writer, signIn profileBrowserSignIn) (err error) {
+func profileSignIn(ctx context.Context, r *os.Root, old profilePreference,
+	out io.Writer, signIn profileBrowserSignIn,
+) (err error) {
 	path, err := profileCachePath()
 	if err != nil {
 		return err
@@ -411,29 +385,32 @@ func profileSignIn(ctx context.Context, r *os.Root, browser string, out io.Write
 	if err != nil {
 		return err
 	}
-	// Until the atomic settings rename commits this login, the generation belongs
-	// only to this invocation. A failed relogin must leave the old profile usable.
+	// A failed login must not leave the new generation behind.
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, r.RemoveAll(name))
 		}
 	}()
-	s, err := signIn(ctx, browser, filepath.Join(r.Name(), name), out)
+	s, err := signIn(ctx, "chrome", filepath.Join(r.Name(), name), out)
 	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !s.usable(time.Now().Add(time.Minute)) {
+	if !s.cacheable() {
 		return errors.New("browser did not return a signed-in Spotify session")
 	}
-	p := profilePreference{Mode: "cookies", Browser: browser, Generation: name}
-	if err := storeCookieToken(path, cookieCache{Key: p.key(), Session: s}); err != nil {
+	p := profilePreference{Mode: "cookies", Browser: "chrome", Generation: name}
+	// Don't replace another account's cache until the settings commit succeeds.
+	if err := profileWrite(r, p); err != nil {
 		return err
 	}
-	if err := profileWrite(r, p); err != nil {
-		return errors.Join(err, profileForgetCache())
+	if err := storeCookieToken(path, cookieCache{Key: p.key(), Session: s}); err != nil {
+		if old.Mode == "" {
+			return errors.Join(err, r.Remove(profileSettings))
+		}
+		return errors.Join(err, profileWrite(r, old))
 	}
 	return nil
 }

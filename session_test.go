@@ -56,14 +56,8 @@ func TestCookieCacheAndLogout(t *testing.T) {
 		},
 	}
 	var out bytes.Buffer
-	t.Setenv("SPOTPLAY_SP_DC", "session-A")
-	file := filepath.Join(t.TempDir(), "cookie")
-	profileTestFile(t, file, []byte("session-B\n"))
-	for _, useFile := range []bool{false, true, true} {
-		if useFile {
-			t.Setenv("SPOTPLAY_SP_DC", "")
-			t.Setenv("SPOTPLAY_COOKIE_FILE", file)
-		}
+	login := func() {
+		t.Helper()
 		if err := authRunWith(ctx, []string{"--interactive"}, &out, logins); err != nil {
 			t.Fatal(err)
 		}
@@ -71,6 +65,14 @@ func TestCookieCacheAndLogout(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Setenv("SPOTPLAY_SP_DC", "session-A")
+	login()
+	file := filepath.Join(t.TempDir(), "cookie")
+	profileTestFile(t, file, []byte("session-B\n"))
+	t.Setenv("SPOTPLAY_SP_DC", "")
+	t.Setenv("SPOTPLAY_COOKIE_FILE", file)
+	login()
+	login() // No second mint for the same cookie.
 	if calls != 2 {
 		t.Fatalf("mint count: %d", calls)
 	}
@@ -171,53 +173,55 @@ func TestOfflineCookieSelection(t *testing.T) {
 	expectCredentialUnchanged(t, filepath.Join(dir, p.Generation, profileMarker))
 
 	const raw = "fixture-cookie"
-	for _, source := range []string{"profile", "env", "file"} {
-		t.Run(source, func(t *testing.T) {
-			key, otherKey := cookieKey(raw), p.key()
-			switch source {
-			case "profile":
-				key, otherKey = p.key(), cookieKey(raw)
-			case "env":
-				t.Setenv("SPOTPLAY_SP_DC", raw)
-			case "file":
-				file := filepath.Join(t.TempDir(), "cookie")
-				profileTestFile(t, file, []byte(raw+"\n"))
-				t.Setenv("SPOTPLAY_COOKIE_FILE", file)
-				expectCredentialUnchanged(t, file)
+	t.Run("profile", func(t *testing.T) {
+		checkCookieCacheStates(t, cache, p.key(), cookieKey(raw))
+	})
+	t.Run("env", func(t *testing.T) {
+		t.Setenv("SPOTPLAY_SP_DC", raw)
+		checkCookieCacheStates(t, cache, cookieKey(raw), p.key())
+	})
+	t.Run("file", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "cookie")
+		profileTestFile(t, file, []byte(raw+"\n"))
+		t.Setenv("SPOTPLAY_COOKIE_FILE", file)
+		expectCredentialUnchanged(t, file)
+		checkCookieCacheStates(t, cache, cookieKey(raw), p.key())
+	})
+}
+
+func checkCookieCacheStates(t *testing.T, cache, key, otherKey string) {
+	t.Helper()
+	for _, state := range []string{"empty", "expired", "mismatched", "usable"} {
+		t.Run(state, func(t *testing.T) {
+			c := cookieCache{Key: key, Session: profileTestSession("fixture-token")}
+			switch state {
+			case "expired":
+				c.Session.Expiry = time.Now().Add(-time.Minute).UnixMilli()
+			case "mismatched":
+				c.Key = otherKey
 			}
-			for _, state := range []string{"empty", "expired", "mismatched", "usable"} {
-				t.Run(state, func(t *testing.T) {
-					c := cookieCache{Key: key, Session: profileTestSession("fixture-token")}
-					switch state {
-					case "expired":
-						c.Session.Expiry = time.Now().Add(-time.Minute).UnixMilli()
-					case "mismatched":
-						c.Key = otherKey
-					}
-					if state == "empty" {
-						if err := forgetCookieToken(); err != nil {
-							t.Fatal(err)
-						}
-					} else if err := storeCookieToken(cache, c); err != nil {
-						t.Fatal(err)
-					}
-					expectCredentialUnchanged(t, cache)
-					if state != "usable" {
-						checkOfflineCookieMiss(t)
-						return
-					}
-					var out bytes.Buffer
-					if err := run(context.Background(), []string{"auth"}, &out); err != nil {
-						t.Fatal(err)
-					}
-					if !strings.Contains(out.String(), "cached") || strings.Contains(out.String(), "fixture-") {
-						t.Fatal("missing or unsafe cached-session confirmation")
-					}
-					token, err := accessToken(context.Background())
-					if err != nil || token != c.Session.Token {
-						t.Fatal("did not reuse the selected cookie token")
-					}
-				})
+			if state == "empty" {
+				if err := forgetCookieToken(); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := storeCookieToken(cache, c); err != nil {
+				t.Fatal(err)
+			}
+			expectCredentialUnchanged(t, cache)
+			if state != "usable" {
+				checkOfflineCookieMiss(t)
+				return
+			}
+			var out bytes.Buffer
+			if err := run(context.Background(), []string{"auth"}, &out); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), "cached") || strings.Contains(out.String(), "fixture-") {
+				t.Fatal("missing or unsafe cached-session confirmation")
+			}
+			token, err := accessToken(context.Background())
+			if err != nil || token != c.Session.Token {
+				t.Fatal("did not reuse the selected cookie token")
 			}
 		})
 	}
