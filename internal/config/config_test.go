@@ -41,7 +41,7 @@ func TestPrecedence(t *testing.T) {
 		require.Equal(t, want, got)
 	}
 	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "spotplay", "config.toml")
-	check(Settings{Path: path, Transport: "auto", AuthMode: "cookies"})
+	check(Settings{Path: path, Theme: "auto", ImageProtocol: "auto", Transport: "auto", AuthMode: "cookies"})
 	_, err := os.Stat(filepath.Dir(path))
 	require.ErrorIs(t, err, os.ErrNotExist, "Load created a settings directory")
 	base, err := os.UserConfigDir()
@@ -49,17 +49,17 @@ func TestPrecedence(t *testing.T) {
 	legacy := filepath.Join(base, "spotplay", "config.yaml")
 	const legacyData = "client-id: fixture-legacy\nwait: true\n"
 	writeFixture(t, legacy, legacyData)
-	check(Settings{Path: legacy, Transport: "auto", ClientID: "fixture-legacy", Wait: true, AuthMode: "cookies"})
+	check(Settings{Path: legacy, Theme: "auto", ImageProtocol: "auto", Transport: "auto", ClientID: "fixture-legacy", Wait: true, AuthMode: "cookies"})
 	_, err = os.Stat(path)
 	require.ErrorIs(t, err, os.ErrNotExist, "Load migrated legacy settings")
 	const data = "transport = 'connect'\nclient-id = 'fixture-file'\njson = true\n"
 	writeFixture(t, path, data)
-	check(Settings{Path: path, Transport: "connect", ClientID: "fixture-file", JSON: true, AuthMode: "cookies"})
+	check(Settings{Path: path, Theme: "auto", ImageProtocol: "auto", Transport: "connect", ClientID: "fixture-file", JSON: true, AuthMode: "cookies"})
 	t.Setenv("SPOTPLAY_CLIENT_ID", "fixture-env")
 	t.Setenv("SPOTPLAY_TRANSPORT", "web")
 	t.Setenv("SPOTPLAY_WAIT", "true")
-	check(Settings{Path: path, Transport: "web", ClientID: "fixture-env", JSON: true, Wait: true, AuthMode: "cookies"})
-	check(Settings{Path: path, Transport: "auto", ClientID: "fixture-flag", Wait: true, AuthMode: "cookies"},
+	check(Settings{Path: path, Theme: "auto", ImageProtocol: "auto", Transport: "web", ClientID: "fixture-env", JSON: true, Wait: true, AuthMode: "cookies"})
+	check(Settings{Path: path, Theme: "auto", ImageProtocol: "auto", Transport: "auto", ClientID: "fixture-flag", Wait: true, AuthMode: "cookies"},
 		"--client-id=fixture-flag", "--transport=auto", "--json=false")
 	checkFile(t, path, data)
 	checkFile(t, legacy, legacyData)
@@ -88,6 +88,35 @@ func TestAuthMode(t *testing.T) {
 	check("cookies", "--auth-mode=cookies")
 	_, err := loadArgs(t, "--auth-mode=spdc")
 	require.EqualError(t, err, "auth-mode must be cookies or oauth")
+}
+
+func TestTUISettings(t *testing.T) {
+	testutil.Home(t)
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "spotplay", "config.toml")
+	check := func(theme, images string, args ...string) {
+		t.Helper()
+		fs := pflag.NewFlagSet("tui", pflag.ContinueOnError)
+		Register(fs)
+		RegisterTUI(fs)
+		require.NoError(t, fs.Parse(args))
+		settings, err := Load(fs)
+		require.NoError(t, err)
+		require.Equal(t, theme, settings.Theme)
+		require.Equal(t, images, settings.ImageProtocol)
+	}
+	check("auto", "auto")
+	writeFixture(t, path, "theme = 'gruvbox-light'\nimage-protocol = 'none'\n")
+	check("gruvbox-light", "none")
+	t.Setenv("SPOTPLAY_THEME", "gruvbox-dark")
+	t.Setenv("SPOTPLAY_IMAGE_PROTOCOL", "kitty")
+	check("gruvbox-dark", "kitty")
+	check("auto", "iterm2", "--theme=auto", "--image-protocol=iterm2")
+
+	// Other commands don't validate TUI settings, so a bad value can't break them.
+	t.Setenv("SPOTPLAY_THEME", "neon")
+	settings, err := loadArgs(t)
+	require.NoError(t, err)
+	require.Equal(t, "neon", settings.Theme)
 }
 
 func TestDefaultWithoutAbsoluteXDG(t *testing.T) {

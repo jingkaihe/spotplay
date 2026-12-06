@@ -79,6 +79,19 @@ Run `spotplay help` to list commands, or `spotplay help playlist items` for a sp
 
 If Spotify rate-limits you (HTTP 429), spotplay remembers the cooldown across runs; `spotplay auth status` shows it. Add `--wait` to wait out the cooldown and retry a read once. Changes such as play, pause, or playlist edits are never retried.
 
+## TUI
+
+```sh
+spotplay tui
+spotplay tui --theme gruvbox-light --image-protocol none
+```
+
+`spotplay tui` shows what's playing with its cover art, the queue, and your devices. Control playback from the keyboard: space plays or pauses, `n` and `p` skip, ←/→ seek 10 seconds, `+`/`-` change the volume, `s` and `r` toggle shuffle and repeat, `d` picks a device, and `?` lists every key.
+
+The gruvbox theme follows your terminal's light or dark background unless you choose `--theme gruvbox-dark` or `gruvbox-light`. Cover art uses the Kitty graphics protocol in Kitty and Ghostty and inline images in iTerm2. It's detected over SSH too, but not inside tmux or other multiplexers; `--image-protocol` overrides detection, and `none` turns it off.
+
+The TUI reads playback every few seconds and shares the CLI's rate-limit cooldown, pausing its reads until it ends. It shows each change straight away and sends it once; if Spotify rejects it, the view goes back to what Spotify last reported.
+
 ## Settings
 
 Settings are resolved in the order **flag > environment variable > settings file > default**. The settings file is `~/.config/spotplay/config.toml` (or under `$XDG_CONFIG_HOME`); use `--config FILE` or `SPOTPLAY_CONFIG` to choose another TOML or YAML file. It never holds tokens.
@@ -90,6 +103,8 @@ Settings are resolved in the order **flag > environment variable > settings file
 | `--transport` / `transport` | `SPOTPLAY_TRANSPORT` | `auto`; or `web`, `connect` |
 | `--json` / `json` | `SPOTPLAY_JSON` | `false` |
 | `--wait` / `wait` | `SPOTPLAY_WAIT` | `false` |
+| `tui --theme` / `theme` | `SPOTPLAY_THEME` | `auto`; or `gruvbox-dark`, `gruvbox-light` |
+| `tui --image-protocol` / `image-protocol` | `SPOTPLAY_IMAGE_PROTOCOL` | `auto`; or `kitty`, `iterm2`, `none` |
 | | `SPOTPLAY_SP_DC` / `SPOTPLAY_COOKIE_FILE` | Cookie for non-interactive sign-in |
 | | `SPOTPLAY_NO_BROWSER_IMPORT=1` | Skip the Chrome cookie import offer |
 
@@ -97,7 +112,7 @@ Settings are resolved in the order **flag > environment variable > settings file
 
 ## Development
 
-The CLI uses Cobra for commands, flags, help, and completion, and Viper for settings resolution.
+The CLI uses Cobra for commands, flags, help, and completion, and Viper for settings resolution. The TUI uses Bubble Tea.
 
 Use [mise](https://mise.jdx.dev/) to install the pinned toolchain, then run the checks:
 

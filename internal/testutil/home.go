@@ -22,7 +22,7 @@ func Home(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 	t.Setenv("AppData", filepath.Join(home, "appdata"))
 	t.Setenv("LocalAppData", filepath.Join(home, "local"))
-	for _, key := range []string{"CONFIG", "JSON", "WAIT", "TRANSPORT", "CLIENT_ID", "CONNECT_CLIENT_TOKEN", "AUTH_MODE", "SP_DC", "COOKIE_FILE"} {
+	for _, key := range []string{"CONFIG", "JSON", "WAIT", "TRANSPORT", "CLIENT_ID", "CONNECT_CLIENT_TOKEN", "AUTH_MODE", "SP_DC", "COOKIE_FILE", "THEME", "IMAGE_PROTOCOL"} {
 		t.Setenv("SPOTPLAY_"+key, "")
 	}
 	for _, resolve := range []func() (string, error){os.UserConfigDir, os.UserCacheDir} {

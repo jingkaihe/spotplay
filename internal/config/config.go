@@ -21,6 +21,10 @@ type Settings struct {
 	Transport string
 	ClientID  string
 	AuthMode  string
+	// Theme and ImageProtocol configure 'spotplay tui', which validates them,
+	// so a bad TUI setting never breaks other commands.
+	Theme         string
+	ImageProtocol string
 }
 
 const (
@@ -38,6 +42,12 @@ func Register(flags *pflag.FlagSet) {
 	flags.String("auth-mode", AuthModeCookies, "cookies or oauth")
 }
 
+// RegisterTUI adds the TUI settings flags to the tui command's flag set.
+func RegisterTUI(flags *pflag.FlagSet) {
+	flags.String("theme", "auto", "auto, gruvbox-dark or gruvbox-light")
+	flags.String("image-protocol", "auto", "cover art: auto, kitty, iterm2 or none")
+}
+
 // Load resolves flags over environment variables over saved settings over defaults.
 // It does not write settings or access OAuth credentials.
 func Load(flags *pflag.FlagSet) (Settings, error) {
@@ -45,6 +55,9 @@ func Load(flags *pflag.FlagSet) (Settings, error) {
 	v.SetEnvPrefix("SPOTPLAY")
 	v.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
 	v.AutomaticEnv()
+	// Defaults for settings whose flags only some commands register.
+	v.SetDefault("theme", "auto")
+	v.SetDefault("image-protocol", "auto")
 	if err := v.BindPFlags(flags); err != nil {
 		return Settings{}, err
 	}
@@ -59,6 +72,9 @@ func Load(flags *pflag.FlagSet) (Settings, error) {
 		Transport: v.GetString("transport"),
 		ClientID:  v.GetString("client-id"),
 		AuthMode:  v.GetString("auth-mode"),
+
+		Theme:         v.GetString("theme"),
+		ImageProtocol: v.GetString("image-protocol"),
 	}
 	switch settings.Transport {
 	case "auto", "web", "connect":

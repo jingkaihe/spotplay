@@ -45,7 +45,7 @@ func newRootCommand(streams Streams) *cobra.Command {
 	root.SetErr(streams.Err)
 	root.SetVersionTemplate("{{.Version}}\n")
 	config.Register(root.PersistentFlags())
-	root.AddCommand(newAuthCommand(streams), &cobra.Command{
+	root.AddCommand(newAuthCommand(streams), newTUICommand(streams), &cobra.Command{
 		Use:   "version",
 		Short: "Print the version and build information",
 		Args:  cobra.NoArgs,

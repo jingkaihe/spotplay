@@ -64,11 +64,40 @@ func TestHelpAndStatus(t *testing.T) {
 		{[]string{"auth", "logout"}, "Signed out"},
 		{[]string{"help", "auth"}, "cookies by default"},
 		{[]string{"help", "auth", "login"}, "--mode"},
+		{nil, "Control playback interactively"},
+		{[]string{"help", "tui"}, "--theme"},
+		{[]string{"tui", "--help"}, "--image-protocol"},
 	} {
 		var out bytes.Buffer
 		err := Run(context.Background(), tc.args, Streams{Out: &out, Err: io.Discard})
 		assert.NoError(t, err, "args %q", tc.args)
 		assert.Contains(t, out.String(), tc.want, "args %q", tc.args)
+	}
+}
+
+func TestTUIChecksSettingsAndTerminal(t *testing.T) {
+	testutil.Home(t)
+	testutil.NoHTTP(t)
+	for _, tc := range []struct {
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{[]string{"tui"}, nil, "needs a terminal"},
+		{[]string{"tui", "--theme", "gruvbox-light", "--image-protocol", "none"}, nil, "needs a terminal"},
+		{[]string{"tui", "--theme", "neon"}, nil, "unknown theme"},
+		{[]string{"tui", "--image-protocol", "sixel"}, nil, "unknown image protocol"},
+		{[]string{"tui"}, map[string]string{"SPOTPLAY_THEME": "neon"}, "unknown theme"},
+		{[]string{"tui", "extra"}, nil, "unknown command"},
+	} {
+		for key, value := range tc.env {
+			t.Setenv(key, value)
+		}
+		err := Run(context.Background(), tc.args, Streams{Out: io.Discard, Err: io.Discard})
+		assert.ErrorContains(t, err, tc.want, "args %q env %v", tc.args, tc.env)
+		for key := range tc.env {
+			t.Setenv(key, "")
+		}
 	}
 }
 
