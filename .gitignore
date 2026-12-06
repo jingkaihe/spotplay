@@ -1,5 +1,6 @@
 /spotplay
 /bin/
+/dist/
 /.env
 /.env.*
 /sp_dc

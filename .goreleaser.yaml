@@ -1,0 +1,45 @@
+# Run `mise run snapshot` to build these archives locally and
+# `mise run release` to publish VERSION.txt. Keep the ldflags package path in sync with
+# internal/version.
+version: 2
+
+project_name: spotplay
+
+builds:
+  - id: spotplay
+    main: .
+    binary: spotplay
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - >-
+        -s -w
+        -X spotplay/internal/version.Version={{ .Version }}
+        -X spotplay/internal/version.GitCommit={{ .ShortCommit }}
+        -X spotplay/internal/version.BuildTime={{ .Date }}
+
+archives:
+  - id: spotplay
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+
+release:
+  # Versions such as 1.2.0-beta.1 are published as pre-releases.
+  prerelease: auto

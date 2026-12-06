@@ -1,0 +1,39 @@
+name: Test
+
+on:
+  # Tag pushes are releases of commits already tested on their branch.
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned toolchain
+        uses: jdx/mise-action@v5
+
+      - name: Download modules
+        run: mise run deps
+
+      - name: Check formatting, test, vet and build
+        run: mise run check
+
+      - name: Check the GoReleaser config and cross-compile every target
+        if: runner.os == 'Linux'
+        run: |
+          mise exec -- goreleaser check
+          mise exec -- goreleaser build --snapshot --clean
