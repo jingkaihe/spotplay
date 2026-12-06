@@ -4,23 +4,15 @@ Control Spotify from your terminal: search for music, manage your library and pl
 
 ## Install
 
-spotplay runs on macOS and Linux (`amd64` and `arm64`). Install it with [Homebrew](https://brew.sh/):
+spotplay runs on macOS and Linux (`amd64` and `arm64`).
 
 ```sh
 brew install jingkaihe/essentials/spotplay
-```
-
-Or with [mise](https://mise.jdx.dev/):
-
-```sh
+# or
 mise use -g github:jingkaihe/spotplay
 ```
 
-mise skips releases published in the last 24 hours; pin a version such as `github:jingkaihe/spotplay@0.2.0` to install one sooner.
-
-You can also download an archive from [GitHub releases](https://github.com/jingkaihe/spotplay/releases), check it against `checksums.txt`, and put `spotplay` on your `PATH`. If macOS blocks a browser-downloaded binary, run `xattr -d com.apple.quarantine /path/to/spotplay`.
-
-Run `spotplay version` to confirm the install.
+Archives are also on [GitHub releases](https://github.com/jingkaihe/spotplay/releases). If macOS blocks a downloaded binary, run `xattr -d com.apple.quarantine /path/to/spotplay`.
 
 ## Sign in
 
