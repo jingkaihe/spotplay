@@ -296,8 +296,11 @@ func (m model) pane(width, height int) []string {
 func (m model) listHeading(width int) string {
 	s := m.styles
 	if m.searching {
-		m.search.SetWidth(max(10, width-lipgloss.Width(m.tabLine(m.searchTabNames(), m.searchTab))-14))
-		return s.heading.Render("Search ") + m.search.View() + "  " + m.tabLine(m.searchTabNames(), m.searchTab)
+		label := s.heading.Render("Search ")
+		// Leave the search box at least 20 columns.
+		tabs := m.tabLine(m.searchTabNames(), m.searchTab, width-lipgloss.Width(label)-24)
+		m.search.SetWidth(max(10, width-lipgloss.Width(label)-lipgloss.Width(tabs)-3))
+		return label + m.search.View() + "  " + tabs
 	}
 	v := m.view()
 	heading := s.heading.Render(v.title)
@@ -309,7 +312,7 @@ func (m model) listHeading(width int) string {
 		for i, t := range v.tabs {
 			names[i] = t.name
 		}
-		heading += "  " + m.tabLine(names, v.tab)
+		heading += "  " + m.tabLine(names, v.tab, width-lipgloss.Width(heading)-2)
 	}
 	if t := v.current(); t.loading && len(t.entries) > 0 {
 		heading += s.faint.Render("  loading…")
@@ -325,7 +328,9 @@ func (m model) searchTabNames() []string {
 	return names
 }
 
-func (m model) tabLine(names []string, active int) string {
+// tabLine lists the tabs, or only the active one and its position when they
+// don't all fit in width.
+func (m model) tabLine(names []string, active, width int) string {
 	parts := make([]string, len(names))
 	for i, name := range names {
 		if i == active {
@@ -334,7 +339,10 @@ func (m model) tabLine(names []string, active int) string {
 			parts[i] = m.styles.faint.Render(name)
 		}
 	}
-	return strings.Join(parts, m.styles.faint.Render(" · "))
+	if line := strings.Join(parts, m.styles.faint.Render(" · ")); lipgloss.Width(line) <= width {
+		return line
+	}
+	return parts[active] + m.styles.faint.Render(fmt.Sprintf(" %d/%d", active+1, len(names)))
 }
 
 func (m model) listLines(width, height int) []string {
@@ -394,6 +402,13 @@ func (m model) entryLine(it item, index, numberWidth, width int, selected bool, 
 		if kind != listAlbum && it.Album != "" && width >= 100 {
 			by += " · " + it.Album
 		}
+		if date := releaseDate(it.Released); date != "" {
+			if kind == listShow {
+				by = date // Every episode is from the same podcast.
+			} else {
+				by += " · " + date
+			}
+		}
 		if it.Duration > 0 {
 			detail = clock(it.Duration)
 		}
@@ -414,6 +429,15 @@ func (m model) entryLine(it item, index, numberWidth, width int, selected bool, 
 	right := s.faint.Render(detail)
 	space := width - lipgloss.Width(prefix) - lipgloss.Width(right) - 2
 	return prefix + spread(ansi.Truncate(title, max(1, space), "…"), right, space+2+lipgloss.Width(right))
+}
+
+// releaseDate turns 2026-12-03 into 3 Dec 2026.
+func releaseDate(date string) string {
+	t, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		return date
+	}
+	return t.Format("2 Jan 2006")
 }
 
 // spreadPlain is spread for unstyled text that may need truncating.

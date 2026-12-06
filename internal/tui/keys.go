@@ -68,7 +68,7 @@ func defaultKeyMap() keyMap {
 		Choose:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "play/open")),
 		Enqueue:   key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "add to queue")),
 		Remove:    key.NewBinding(key.WithKeys("x", "delete"), key.WithHelp("x", "remove")),
-		Album:     key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "open album")),
+		Album:     key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "open album/podcast")),
 		Artist:    key.NewBinding(key.WithKeys("O"), key.WithHelp("O", "open artist")),
 		NextTab:   key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "next tab")),
 		PrevTab:   key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "previous tab")),

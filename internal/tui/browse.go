@@ -14,6 +14,7 @@ const (
 	listPlaylist
 	listAlbum
 	listArtist
+	listShow
 )
 
 // listView is one screen of the browser: the queue, search results, your
@@ -65,6 +66,8 @@ var searchKinds = []struct{ kind, name string }{
 	{"artist", "Artists"},
 	{"album", "Albums"},
 	{"playlist", "Playlists"},
+	{"show", "Podcasts"},
+	{"episode", "Episodes"},
 }
 
 // searchLimit is the most results one search request returns.
@@ -111,6 +114,11 @@ func newItemView(it item) *listView {
 		return &listView{kind: listPlaylist, title: "Playlist · " + it.Name, uri: it.URI, tabs: []*listTab{{
 			name:   "Tracks",
 			source: source{args: []string{"playlist", "items"}, arg: it.URI, limit: browsePage},
+		}}}
+	case "show":
+		return &listView{kind: listShow, title: "Podcast · " + it.Name, uri: it.URI, tabs: []*listTab{{
+			name:   "Episodes",
+			source: source{args: []string{"show", "episodes"}, arg: it.URI, limit: browsePage},
 		}}}
 	case "artist":
 		return &listView{kind: listArtist, title: "Artist · " + it.Name, uri: it.URI, tabs: []*listTab{
@@ -171,6 +179,12 @@ func (t *listTab) remove(uri string) {
 // pages, so the next page should load.
 func (t *listTab) wantsMore() bool {
 	return t.more && !t.loading && t.cursor >= len(t.entries)-5
+}
+
+// playsInContext reports whether tracks chosen from v keep playing the rest of
+// it. Podcast episodes play on their own.
+func (v *listView) playsInContext() bool {
+	return v.uri != "" && v.kind != listShow
 }
 
 func playable(it item) bool {

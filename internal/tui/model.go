@@ -721,7 +721,7 @@ func (m model) choose() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	args := []string{"play", "--", it.URI}
-	if v.uri != "" {
+	if v.playsInContext() {
 		// Keep playing the rest of the album, artist or playlist.
 		args = []string{"play", "--context", v.uri, "--", it.URI}
 	}
@@ -754,11 +754,19 @@ func (m model) back() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// openRelated opens the album or first artist of the selected track.
+// openRelated opens the album or first artist of the selected track, or the
+// podcast of an episode.
 func (m model) openRelated(album bool) (tea.Model, tea.Cmd) {
 	it, ok := m.view().current().selected()
 	if !ok || !playable(it) {
 		return m, nil
+	}
+	if album && it.ShowURI != "" && m.view().kind != listShow {
+		name := it.Album
+		if len(it.Artists) > 0 {
+			name = it.Artists[0]
+		}
+		return m.open(newItemView(item{Type: "show", URI: it.ShowURI, Name: name}))
 	}
 	if album && it.AlbumURI != "" {
 		return m.open(newItemView(item{Type: "album", URI: it.AlbumURI, Name: it.Album, Artists: it.Artists}))

@@ -95,8 +95,8 @@ spotplay tui --theme gruvbox-light --image-protocol none
 `spotplay tui` shows what's playing with its cover art, the queue, and your devices, and lets you browse your music. It needs the web session login.
 
 - **Playback:** space plays or pauses, `n` and `p` skip, ←/→ seek 10 seconds, `+`/`-` change the volume, `s` and `r` toggle shuffle and repeat, and `d` picks a device.
-- **Browsing:** `/` searches songs, artists, albums and playlists (tab switches between them), and `L` lists your playlists. ↑/↓ or `j`/`k` move, enter opens an artist, album or playlist, or plays a song and carries on with the rest of the album, playlist or artist. `o` and `O` open a song's album or artist, and esc goes back.
-- **Editing:** `a` adds a song to the queue, and `x` removes it from the queue or, after you confirm with `y`, from the playlist you're browsing.
+- **Browsing:** `/` searches songs, artists, albums, playlists, podcasts and episodes (tab switches between them), and `L` lists your playlists. ↑/↓ or `j`/`k` move, enter opens an artist, album, playlist or podcast, or plays a song and carries on with the rest of the album, playlist or artist. Episodes play on their own. `o` opens a song's album or an episode's podcast, `O` a song's artist, and esc goes back.
+- **Editing:** `a` adds a song or episode to the queue, and `x` removes it from the queue or, after you confirm with `y`, from the playlist you're browsing.
 
 Press `?` to list every key.
 

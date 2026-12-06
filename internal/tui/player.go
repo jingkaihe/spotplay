@@ -58,9 +58,11 @@ type item struct {
 	Artists         []string
 	ArtistURIs      []string // parallel to Artists; empty when unknown
 	Album, AlbumURI string
+	ShowURI         string // an episode's podcast
+	Released        string // an episode's release date, YYYY-MM-DD
 	Duration        time.Duration
 	Images          []artwork
-	// Detail describes albums and playlists, e.g. "2026 · Single".
+	// Detail describes albums, playlists and podcasts, e.g. "2026 · Single".
 	Detail string
 }
 
@@ -97,6 +99,7 @@ type itemJSON struct {
 	Images      []imageJSON `json:"images"`
 	AlbumType   string      `json:"album_type"`
 	ReleaseDate string      `json:"release_date"`
+	Publisher   string      `json:"publisher"`
 	// Web API playlist pages wrap their entries.
 	Track *itemJSON `json:"track"`
 	Item  *itemJSON `json:"item"`
@@ -180,6 +183,13 @@ func (j *itemJSON) item() *item {
 		it.Artists = []string{clean(j.Show.Name)} // Podcast episodes.
 	}
 	switch kind {
+	case "episode":
+		it.ShowURI, it.Released = j.Show.URI, clean(j.ReleaseDate)
+	case "show":
+		if publisher := clean(j.Publisher); publisher != "" {
+			it.Artists = []string{publisher}
+		}
+		it.Detail = "Podcast"
 	case "playlist":
 		if owner := clean(cmp.Or(j.Owner.DisplayName, j.Owner.Name)); owner != "" {
 			it.Detail = "by " + owner
