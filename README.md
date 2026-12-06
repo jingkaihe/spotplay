@@ -105,4 +105,4 @@ mise exec -- go install . # install spotplay from source
 
 Tests run offline and don't need a Spotify account. CI runs `mise run check` on Linux and macOS for every push.
 
-To release, set the new version in `VERSION.txt`, commit and push, then run `mise run release`. It tags the commit, publishes the GitHub release with [GoReleaser](https://goreleaser.com/), and updates the Homebrew formula. `mise run snapshot` builds the archives into `dist/` without publishing.
+To release, set the new version in `VERSION.txt`, commit and push, then run `mise run release`. It tags and pushes the commit; GitHub Actions tests the tag and publishes the release with [GoReleaser](https://goreleaser.com/), then the script updates the Homebrew formula. `mise run snapshot` builds the archives into `dist/` without publishing.

@@ -1,9 +1,10 @@
 name: Test
 
 on:
-  # Tag pushes are releases of commits already tested on their branch.
   push:
     branches: ["**"]
+  # The Release workflow runs these tests on a tag before publishing it.
+  workflow_call:
 
 permissions:
   contents: read

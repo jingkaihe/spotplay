@@ -43,5 +43,5 @@ description = "Build release archives into dist/ without tagging or publishing"
 run = "goreleaser release --snapshot --clean"
 
 [tasks.release]
-description = "Tag HEAD with VERSION.txt and publish a GitHub release with GoReleaser"
+description = "Tag HEAD with VERSION.txt, wait for CI to publish it, then update Homebrew"
 run = "./scripts/release.sh"

@@ -9,7 +9,7 @@ Set up once with `mise trust && mise install && mise run deps`. Keep the Go vers
 - `mise run check`: format check, race tests, vet, build and `go mod verify`. Run it before every commit.
 - `mise run fmt` / `test` / `vet` / `build` / `tidy`
 - Add a dependency: `mise exec -- go get mod@version`, then `mise run tidy`.
-- `mise run snapshot` builds release archives into `dist/`. `mise run release` tags the version in `VERSION.txt`, publishes it with GoReleaser and updates the Homebrew formula. It needs a clean, pushed tree with no untracked files.
+- `mise run snapshot` builds release archives into `dist/`. `mise run release` tags the version in `VERSION.txt` and pushes the tag. `.github/workflows/release.yml` tests it and publishes it with GoReleaser, then the script updates the Homebrew formula. It needs a clean, pushed tree with no untracked files and a `gh` login.
 
 ## Layout
 

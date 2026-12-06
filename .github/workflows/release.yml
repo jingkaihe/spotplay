@@ -1,0 +1,42 @@
+name: Release
+
+# `mise run release` pushes a vX.Y.Z tag for the version in VERSION.txt.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    name: Publish
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # GoReleaser builds the changelog from the full history.
+          fetch-depth: 0
+
+      - name: Check the tag matches VERSION.txt
+        run: |
+          version=$(tr -d '[:space:]' < VERSION.txt)
+          if [[ "v${version#v}" != "$GITHUB_REF_NAME" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match VERSION.txt ($version)"
+            exit 1
+          fi
+
+      - name: Install the pinned toolchain
+        uses: jdx/mise-action@v5
+
+      - name: Publish the release with GoReleaser
+        run: mise exec -- goreleaser release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
