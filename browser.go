@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/chromedp/cdproto/network"
@@ -49,11 +50,25 @@ func browserSignIn(ctx context.Context, browser, profileDir string, out io.Write
 	return runBrowserSession(ctx, browser, profileDir, "", true)
 }
 
+func chromeExecutable(path string) bool {
+	switch strings.ToLower(filepath.Base(path)) {
+	case "chrome", "chrome.exe", "google-chrome", "google-chrome-stable", "google chrome":
+		return true
+	case "google-chrome-beta", "google-chrome-unstable", "google chrome beta", "google chrome dev",
+		"google chrome canary", "google chrome for testing":
+		return true
+	}
+	return false
+}
+
 func browserPath(name string) (string, error) {
 	if name != "chrome" {
 		return "", errors.New("only Chrome is supported for interactive login")
 	}
 	if path := os.Getenv("SPOTPLAY_BROWSER"); path != "" {
+		if !chromeExecutable(path) {
+			return "", errors.New("SPOTPLAY_BROWSER must point to a Google Chrome executable")
+		}
 		return exec.LookPath(path)
 	}
 	names := []string{"google-chrome", "google-chrome-stable", "chrome"}
