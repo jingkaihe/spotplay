@@ -25,7 +25,7 @@ func TestOAuthOnlyCLI(t *testing.T) {
 		{[]string{"auth", "--profile", "Default"}, "unknown flag"},
 		{[]string{"search", "help"}, "not signed in"},
 	} {
-		err := Run(context.Background(), tc.args, io.Discard, io.Discard)
+		err := Run(context.Background(), tc.args, Streams{Out: io.Discard, Err: io.Discard})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%v: got %v, want %q", tc.args, err, tc.want)
 		}
@@ -46,7 +46,7 @@ func TestHelpAndStatus(t *testing.T) {
 		{[]string{"auth", "logout"}, "Signed out"},
 	} {
 		var out bytes.Buffer
-		err := Run(context.Background(), tc.args, &out, io.Discard)
+		err := Run(context.Background(), tc.args, Streams{Out: &out, Err: io.Discard})
 		if err != nil || !strings.Contains(out.String(), tc.want) {
 			t.Errorf("%v: output %q, error %v", tc.args, out.String(), err)
 		}

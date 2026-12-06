@@ -54,7 +54,16 @@ func help(out io.Writer, globals *pflag.FlagSet, args []string) error {
 	return err
 }
 
-func Run(ctx context.Context, args []string, out, notices io.Writer) error {
+// Streams keeps prompts and progress separate from command output. Terminal is
+// nil for unattended invocations: they must never block on an input prompt.
+type Streams struct {
+	Terminal io.Reader
+	Out      io.Writer
+	Err      io.Writer
+}
+
+func Run(ctx context.Context, args []string, streams Streams) error {
+	out := streams.Out
 	globals := flags.New("spotplay")
 	config.Register(globals)
 	if err := globals.Parse(args); err != nil {
@@ -82,7 +91,7 @@ func Run(ctx context.Context, args []string, out, notices io.Writer) error {
 		return err
 	}
 	if args[0] == "auth" {
-		return authRun(ctx, args[1:], out, settings)
+		return authRun(ctx, args[1:], streams, settings)
 	}
 	r, err := g.build(args)
 	if errors.Is(err, pflag.ErrHelp) {
@@ -91,7 +100,7 @@ func Run(ctx context.Context, args []string, out, notices io.Writer) error {
 	if err != nil {
 		return err
 	}
-	data, err := spotify.Execute(ctx, r, settings.Transport, settings.Wait, notices)
+	data, err := spotify.Execute(ctx, r, settings.Transport, settings.Wait, streams.Err)
 	if err != nil {
 		return err
 	}

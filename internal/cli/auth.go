@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 
 	"spotplay/internal/auth"
 	"spotplay/internal/config"
 	"spotplay/internal/flags"
 )
+
+const setupInstructions = `Create a Web API app at https://developer.spotify.com/dashboard and register
+the exact redirect URI http://127.0.0.1:43821/callback. Copy its Client ID,
+not its client secret.`
 
 const authHelp = `Authentication:
   auth         Print the Spotify OAuth URL to open in your browser
@@ -17,20 +20,21 @@ const authHelp = `Authentication:
   auth status  Show local OAuth status, expiry and cooldown (offline)
   auth logout  Remove credentials stored by spotplay on this computer
 
-Create a Web API app at https://developer.spotify.com/dashboard and register
-the exact redirect URI http://127.0.0.1:43821/callback. Set SPOTPLAY_CLIENT_ID
-to the app's Client ID; no client secret is needed. Run 'spotplay auth' and
-open the printed URL on the same computer. Keep the CLI running until it confirms.`
+` + setupInstructions + `
 
-func authRun(ctx context.Context, args []string, out io.Writer, settings config.Settings) error {
+Run 'spotplay auth' and enter the Client ID when prompted. It is saved for next time.
+An existing --client-id, SPOTPLAY_CLIENT_ID or saved setting skips the prompt.
+Open the printed URL on this computer and keep spotplay running until it confirms.`
+
+func authRun(ctx context.Context, args []string, streams Streams, settings config.Settings) error {
 	if len(args) == 1 {
 		switch args[0] {
 		case "login":
-			return auth.Login(ctx, out, settings.ClientID)
+			return login(ctx, streams, settings)
 		case "status":
-			return authStatus(out, settings.JSON)
+			return authStatus(streams.Out, settings.JSON)
 		case "logout":
-			return auth.Logout(out)
+			return auth.Logout(streams.Out)
 		}
 	}
 	// Keep the old explicit OAuth spelling for existing scripts.
@@ -45,5 +49,13 @@ func authRun(ctx context.Context, args []string, out io.Writer, settings config.
 	if *mode != "oauth" {
 		return errors.New("only OAuth is supported; run 'spotplay auth' to sign in")
 	}
-	return auth.Login(ctx, out, settings.ClientID)
+	return login(ctx, streams, settings)
+}
+
+func login(ctx context.Context, streams Streams, settings config.Settings) error {
+	clientID, err := resolveClientID(ctx, streams, settings)
+	if err != nil {
+		return err
+	}
+	return auth.Login(ctx, streams.Out, clientID)
 }

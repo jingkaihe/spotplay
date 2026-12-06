@@ -8,13 +8,19 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/term"
+
 	"spotplay/internal/cli"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if err := cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
+	streams := cli.Streams{Out: os.Stdout, Err: os.Stderr}
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		streams.Terminal = os.Stdin
+	}
+	if err := cli.Run(ctx, os.Args[1:], streams); err != nil {
 		message := strings.Map(func(r rune) rune {
 			if unicode.IsControl(r) {
 				return ' '

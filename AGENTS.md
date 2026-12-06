@@ -16,8 +16,8 @@ Use **mise** at the project root. `mise.toml` pins Go **1.27.3**; keep the versi
 ## Package boundaries
 
 - `main.go` is the binary entry point; keep signal handling and exit codes here.
-- `internal/cli` dispatches commands, renders help and auth status, and connects configuration to operations.
-- `internal/flags` creates pflag sets. `internal/config` binds global pflags to Viper in a fresh instance per invocation. Precedence: explicit flags, `SPOTPLAY_*` environment, optional YAML, defaults. Never store tokens in Viper.
+- `internal/cli` dispatches commands, renders help and auth status, and handles first-run onboarding. Prompt only on a terminal, only for login, and only when no client ID is configured. Prompts go to stderr.
+- `internal/flags` creates pflag sets. `internal/config` resolves explicit flags, `SPOTPLAY_*` environment, settings file, then defaults with a fresh Viper instance. On macOS/Linux the default is `~/.config/spotplay/config.toml` (respect `XDG_CONFIG_HOME`); keep existing YAML configs readable. Persist only the prompted public client ID, never OAuth tokens or flag/environment overrides.
 - `internal/commands` parses catalog and player flags into requests, validates Spotify URIs, and performs no I/O.
 - `internal/auth` owns OAuth PKCE login, refresh, private token storage, offline credential inspection, and local logout cleanup. OAuth is the only user credential source.
 - `internal/spotify` executes requests against the Web API or explicit private Connect transport, enforces cooldowns, and renders command results. Never retry writes automatically.

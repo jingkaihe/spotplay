@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,8 @@ import (
 )
 
 type Settings struct {
+	// Path is the selected settings file, even when the default doesn't exist yet.
+	Path      string
 	JSON      bool
 	Wait      bool
 	Transport string
@@ -21,15 +24,15 @@ type Settings struct {
 
 // Register adds global flags before the command is parsed.
 func Register(flags *pflag.FlagSet) {
-	flags.String("config", "", "path to a YAML settings file")
+	flags.String("config", "", "path to a TOML or YAML settings file")
 	flags.Bool("json", false, "print JSON instead of text")
 	flags.Bool("wait", false, "wait for the API cooldown on reads")
 	flags.String("transport", "auto", "auto, web or connect")
 	flags.String("client-id", "", "Spotify OAuth app client ID")
 }
 
-// Load applies flags over environment variables over YAML over defaults. Tokens
-// are managed by the OAuth store, never by Viper or the settings file.
+// Load resolves flags over environment variables over saved settings over defaults.
+// It does not write settings or access OAuth credentials.
 func Load(flags *pflag.FlagSet) (Settings, error) {
 	v := viper.New()
 	v.SetEnvPrefix("SPOTPLAY")
@@ -38,22 +41,12 @@ func Load(flags *pflag.FlagSet) (Settings, error) {
 	if err := v.BindPFlags(flags); err != nil {
 		return Settings{}, err
 	}
-	path := v.GetString("config")
-	explicit := path != ""
-	if !explicit {
-		dir, err := os.UserConfigDir()
-		if err != nil {
-			return Settings{}, err
-		}
-		path = filepath.Join(dir, "spotplay", "config.yaml")
-	}
-	v.SetConfigFile(path)
-	v.SetConfigType("yaml")
-	if err := v.ReadInConfig(); err != nil && (explicit || !errors.Is(err, os.ErrNotExist)) {
-		// Parser errors may include values from the user's config.
-		return Settings{}, fmt.Errorf("cannot read settings from %q; check the path and YAML syntax", path)
+	path, err := readSettings(v)
+	if err != nil {
+		return Settings{}, err
 	}
 	settings := Settings{
+		Path:      path,
 		JSON:      v.GetBool("json"),
 		Wait:      v.GetBool("wait"),
 		Transport: v.GetString("transport"),
@@ -65,4 +58,75 @@ func Load(flags *pflag.FlagSet) (Settings, error) {
 	default:
 		return Settings{}, errors.New("transport must be auto, web, or connect")
 	}
+}
+
+func readSettings(v *viper.Viper) (string, error) {
+	if explicit := v.GetString("config"); explicit != "" {
+		path, err := filepath.Abs(explicit)
+		if err != nil {
+			return "", err
+		}
+		return path, readFile(v, path)
+	}
+
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(base) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		base = filepath.Join(home, ".config")
+	}
+	path := filepath.Join(base, "spotplay", "config.toml")
+	if err := readFile(v, path); !errors.Is(err, os.ErrNotExist) {
+		return path, err
+	}
+	// A relative XDG_CONFIG_HOME can make the old OS directory unavailable.
+	if dir, err := os.UserConfigDir(); err == nil {
+		legacy := filepath.Join(dir, "spotplay", "config.yaml")
+		if err := readFile(v, legacy); !errors.Is(err, os.ErrNotExist) {
+			return legacy, err
+		}
+	}
+	return path, nil
+}
+
+func fileFormat(path string) (string, error) {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".toml":
+		return "toml", nil
+	case ".yaml", ".yml":
+		return "yaml", nil
+	default:
+		return "", fmt.Errorf("settings file %q must have a .toml, .yaml or .yml extension", path)
+	}
+}
+
+const utf8BOM = "\xef\xbb\xbf"
+
+func readFile(v *viper.Viper, path string) error {
+	format, err := fileFormat(path)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("cannot read settings: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("settings file %q is not a regular file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if format == "toml" {
+		data = bytes.TrimPrefix(data, []byte(utf8BOM))
+	}
+	v.SetConfigType(format)
+	if err := v.ReadConfig(bytes.NewReader(data)); err != nil {
+		// Parser errors may include values from the user's config.
+		return fmt.Errorf("cannot read settings from %q; check the path and %s syntax", path, strings.ToUpper(format))
+	}
+	return nil
 }

@@ -18,17 +18,24 @@ mise run build
 
 1. Create an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) and select **Web API**. For a development-mode app, Spotify requires a Premium app owner. Add any additional test accounts under **Users Management**.
 2. Register and save this exact **Redirect URI**: `http://127.0.0.1:43821/callback`. Use `127.0.0.1`, not `localhost`. Copy the **Client ID**; you don’t need the client secret.
-3. Run the command below. Open the URL it prints **on the same computer**, approve access in your browser, and leave the CLI running until it confirms login.
+3. Start onboarding in your terminal:
 
    ```sh
-   SPOTPLAY_CLIENT_ID='your-client-id' ./spotplay auth
+   ./spotplay auth
    ```
 
-Spotplay uses [Authorization Code with PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow). After sign-in it stores the OAuth credential in the OS user config directory under `spotplay/oauth.json` (owner-only permissions on Unix) and automatically refreshes it. You don’t need to keep exporting the client ID. If you used cookie auth in an older release, sign in once with OAuth; existing OAuth users don’t need to sign in again.
+   Paste the **Client ID** at the prompt. Spotplay saves it for next time, then prints a Spotify URL. Open that URL **on the same computer** and keep the CLI running until it confirms login. If `SPOTPLAY_CLIENT_ID`, `--client-id`, or the settings file already supplies an ID, spotplay skips the prompt and does not rewrite the settings. Without a terminal, an ID must already be configured.
+
+### Where are settings and credentials stored?
+
+- **Public client ID:** new installations save it to `~/.config/spotplay/config.toml` on macOS and Linux (or `$XDG_CONFIG_HOME/spotplay/config.toml` if set). See [Settings](#settings) for overrides.
+- **OAuth credentials:** on macOS the file is `~/Library/Application Support/spotplay/oauth.json`. On Linux it is `spotplay/oauth.json` under `$XDG_CONFIG_HOME` (default `~/.config`). This is plaintext JSON containing the access token, refresh token, expiry, and client ID; it is **not** a Keychain entry. The file is owner-only (`0600`) on Unix. Do not share or commit it.
+
+Spotplay uses [Authorization Code with PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow) and refreshes tokens automatically. Existing OAuth users do not need to sign in again.
 
 ```sh
 ./spotplay auth status    # Local status, token expiry, and any API cooldown; no network request
-./spotplay auth logout    # Delete local credentials, not your Spotify browser session
+./spotplay auth logout    # Delete local credentials; keep the saved client ID and browser session
 ```
 
 To revoke access at Spotify as well, remove the app from your [account’s app settings](https://www.spotify.com/account/apps/).
@@ -68,16 +75,16 @@ Search, library, and playlists require the Web API. Private Connect uses Connect
 
 ## Settings
 
-Global settings use **flag > environment > YAML > default** precedence. Spotplay optionally reads `spotplay/config.yaml` under the OS user config directory (on macOS: `~/Library/Application Support/spotplay/config.yaml`). Use `--config FILE` or `SPOTPLAY_CONFIG` to choose another file.
+Global settings use **flag > environment > settings file > default** precedence. TOML is the default. If the default TOML file doesn’t exist, spotplay still uses an existing `spotplay/config.yaml` in the OS user config directory. Use `--config FILE` or `SPOTPLAY_CONFIG` to select an existing TOML or YAML file; onboarding saves the prompted ID to the settings file in use.
 
-| Flag / YAML key | Environment variable | Default |
+| Flag / settings key | Environment variable | Default |
 | --- | --- | --- |
-| `--client-id` / `client-id` | `SPOTPLAY_CLIENT_ID` | Unset; required at login |
+| `--client-id` / `client-id` | `SPOTPLAY_CLIENT_ID` | Prompt during interactive login |
 | `--transport` / `transport` | `SPOTPLAY_TRANSPORT` | `auto`; also `web` or `connect` |
 | `--json` / `json` | `SPOTPLAY_JSON` | `false` |
 | `--wait` / `wait` | `SPOTPLAY_WAIT` | `false` |
 
-The settings file is optional and is **not** a token store. A minimal example is `client-id: "your-client-id"`.
+The settings file is optional and is **not** a token store. A minimal TOML example is `client-id = "your-client-id"`.
 
 ## Rate limits
 
