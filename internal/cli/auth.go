@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"spotplay/internal/auth"
@@ -80,11 +81,20 @@ func login(ctx context.Context, streams Streams, settings config.Settings) error
 	if cookie != "" {
 		return auth.SPDCLogin(ctx, streams.Out, cookie)
 	}
+	// An explicit pasted cookie beats the browser import; offer the import
+	// only when nothing is configured and a terminal can confirm it.
+	if streams.Terminal != nil && os.Getenv("SPOTPLAY_NO_BROWSER_IMPORT") == "" {
+		if err := loginFromChrome(ctx, streams); err == nil {
+			return nil
+		} else if !errors.Is(err, auth.ErrNoBrowserCookie) {
+			return err
+		}
+	}
 	if streams.Terminal == nil {
-		return errors.New("no sp_dc cookie configured; run 'spotplay auth' in a terminal, " +
+		return errors.New("no sp_dc cookie configured; run \"spotplay auth\" in a terminal, " +
 			"or set SPOTPLAY_SP_DC / SPOTPLAY_COOKIE_FILE for non-interactive use")
 	}
-	if _, err := fmt.Fprint(streams.Err, spdcInstructions+"\n\nsp_dc cookie: "); err != nil {
+	if _, err := fmt.Fprint(streams.Err, spdcInstructions+"\\n\\nsp_dc cookie: "); err != nil {
 		return err
 	}
 	value, err := promptSecret(ctx, streams.Terminal)
@@ -94,6 +104,66 @@ func login(ctx context.Context, streams Streams, settings config.Settings) error
 	return auth.SPDCLogin(ctx, streams.Out, value)
 }
 
+// loginFromChrome offers to import the sp_dc cookie from Google Chrome. The
+// two-phase design matters: locating the cookie only reads a copy of Chrome's
+// cookie database, while decrypting needs Chrome's Keychain key and can
+// trigger a macOS keychain prompt, so it happens strictly after the user
+// answers yes.
+func loginFromChrome(ctx context.Context, streams Streams) error {
+	session, err := auth.FindChromeSPDC(ctx)
+	if err != nil {
+		return err
+	}
+	notice := fmt.Sprintf("spotplay found an sp_dc cookie for Spotify in Google Chrome (profile %q).\n"+
+		"Import it? This reads the Chrome cookie store and its macOS Keychain key; "+
+		"spotplay stores only the cookie. [y/N] ", session.Profile())
+	if _, err := fmt.Fprint(streams.Err, notice); err != nil {
+		return err
+	}
+	answer, err := promptConfirm(ctx, streams.Terminal)
+	if err != nil {
+		return err
+	}
+	if !answer {
+		return auth.ErrNoBrowserCookie // Fall back to the manual paste prompt.
+	}
+	cookie, err := session.Decrypt(ctx)
+	if err != nil {
+		return err
+	}
+	return auth.SPDCLogin(ctx, streams.Out, cookie)
+}
+
+// promptConfirm reads a yes/no answer; empty input and EOF mean no.
+func promptConfirm(ctx context.Context, terminal io.Reader) (bool, error) {
+	type answer struct {
+		line string
+		err  error
+	}
+	result := make(chan answer, 1)
+	go func() {
+		reader := bufio.NewReaderSize(terminal, 256)
+		line, err := reader.ReadString('\n')
+		result <- answer{line, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case a := <-result:
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if a.err != nil && !errors.Is(a.err, io.EOF) {
+			return false, errors.New("could not read the answer; enter y or n")
+		}
+		switch strings.ToLower(strings.TrimSpace(a.line)) {
+		case "y", "yes":
+			return true, nil
+		default:
+			return false, nil
+		}
+	}
+}
 func oauthLogin(ctx context.Context, streams Streams, settings config.Settings) error {
 	clientID, err := resolveClientID(ctx, streams, settings)
 	if err != nil {

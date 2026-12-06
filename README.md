@@ -47,15 +47,14 @@ spotplay version
 
 The default sign-in uses the **sp_dc cookie** from your Spotify web session. No developer app or client ID is needed:
 
-1. Sign in to [open.spotify.com](https://open.spotify.com) in your browser.
-2. Copy the `sp_dc` cookie value: browser DevTools → Application → Cookies → `https://open.spotify.com`.
-3. Run:
+1. Sign in to [open.spotify.com](https://open.spotify.com) in your browser (Google Chrome on macOS).
+2. Run:
 
    ```sh
    spotplay auth
    ```
 
-   Paste the cookie at the prompt. Spotplay verifies it against Spotify, then stores it owner-only (`0600`) together with a short-lived access token it refreshes automatically. For non-interactive use, set `SPOTPLAY_SP_DC` or point `SPOTPLAY_COOKIE_FILE` at a file containing the value.
+   Spotplay offers to import the `sp_dc` cookie from Chrome automatically. After you confirm, it reads Chrome’s cookie store and the “Chrome Safe Storage” key from the macOS Keychain (which may prompt), decrypts the cookie in memory, and stores only the cookie value, owner-only (`0600`), together with a short-lived access token it refreshes automatically. Set `SPOTPLAY_NO_BROWSER_IMPORT=1` to skip the offer, or paste a cookie copied from browser DevTools (Application → Cookies → `https://open.spotify.com`) at the manual prompt instead. For non-interactive use, set `SPOTPLAY_SP_DC` or point `SPOTPLAY_COOKIE_FILE` at a file containing the value. On Linux, or with other browsers, use the manual paste or the environment variable.
 
 The cookie grants the same access the web player has: catalog search and library over Spotify's internal pathfinder API, and playback over the private Connect protocol. Spotify rotates the web player's protocol occasionally; if that happens, sign in again or fall back to OAuth.
 
