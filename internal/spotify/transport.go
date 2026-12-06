@@ -47,7 +47,9 @@ func spotifyCommand(ctx context.Context, r commands.Request, transport string, n
 		if err != nil || !spdc || !playerReadsTracks(r) {
 			return data, err
 		}
-		return decoratePlayerTracks(ctx, newPFClient(token), data, notices)
+		catalog := newPFClient(token)
+		catalog.tracks = playerTracks
+		return decoratePlayerTracks(ctx, catalog, data, notices)
 	}
 	if spdc {
 		return callCatalog(ctx, spotifyHTTP(), token, r)

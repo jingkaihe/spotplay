@@ -57,6 +57,8 @@ type pfClient struct {
 	token string
 	// base overrides the pathfinder origin for tests; empty means production.
 	base string
+	// tracks, when set, remembers decorated tracks across requests.
+	tracks *trackCache
 }
 
 func newPFClient(token string) *pfClient {

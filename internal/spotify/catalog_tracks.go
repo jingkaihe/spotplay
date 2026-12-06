@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -168,10 +169,57 @@ func (c *pfClient) track(ctx context.Context, id string) (objectMap, error) {
 // decorates whole queues at once; 50 keeps each response modest.
 const pfDecorateBatch = 50
 
+// trackCache keeps decorated tracks for the life of the process, so a session
+// that keeps reading the same playback, like the TUI, looks each track up once.
+// Callers only read the cached maps.
+type trackCache struct {
+	mu     sync.Mutex
+	tracks map[string]objectMap
+}
+
+// trackCacheLimit bounds the cache; it starts over when full.
+const trackCacheLimit = 1024
+
+// playerTracks serves the player reads of this process.
+var playerTracks = &trackCache{}
+
+// lookup returns the cached tracks and the URIs still to look up.
+func (c *trackCache) lookup(uris []string) (map[string]objectMap, []string) {
+	found := make(map[string]objectMap, len(uris))
+	if c == nil {
+		return found, uris
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var missing []string
+	for _, uri := range uris {
+		if track, ok := c.tracks[uri]; ok {
+			found[uri] = track
+		} else {
+			missing = append(missing, uri)
+		}
+	}
+	return found, missing
+}
+
+func (c *trackCache) store(tracks map[string]objectMap) {
+	if c == nil || len(tracks) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.tracks == nil || len(c.tracks)+len(tracks) > trackCacheLimit {
+		c.tracks = make(map[string]objectMap, len(tracks))
+	}
+	maps.Copy(c.tracks, tracks)
+}
+
 // decorateTracks looks up track metadata (no play counts) for many URIs in as
 // few requests as possible. Unknown tracks are left out of the result.
 func (c *pfClient) decorateTracks(ctx context.Context, uris []string) (map[string]objectMap, error) {
-	found := make(map[string]objectMap, len(uris))
+	found, uris := c.tracks.lookup(uris)
+	fresh := make(map[string]objectMap, len(uris))
+	defer func() { c.tracks.store(fresh) }()
 	for start := 0; start < len(uris); start += pfDecorateBatch {
 		batch := uris[start:min(start+pfDecorateBatch, len(uris))]
 		data, err := c.query(ctx, "decorateContextTracks", objectMap{"uris": batch}, pfDecorateTracks)
@@ -189,6 +237,7 @@ func (c *pfClient) decorateTracks(ctx context.Context, uris []string) (map[strin
 			}
 			if item := pfTrackItem(d); item != nil {
 				found[text(item["uri"])] = item
+				fresh[text(item["uri"])] = item
 			}
 		}
 	}

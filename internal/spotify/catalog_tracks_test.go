@@ -87,6 +87,59 @@ func TestDecoratePlayerTracksQueue(t *testing.T) {
 	assert.Equal(t, map[string]any{"uri": "spotify:episode:e", "type": "episode", "name": "Talk"}, view.Queue[1])
 }
 
+func TestDecoratePlayerTracksRemembersTracks(t *testing.T) {
+	var asked [][]any
+	pfFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, vars := pfOperation(t, r)
+		uris, _ := vars["uris"].([]any)
+		asked = append(asked, uris)
+		var tracks []any
+		for _, uri := range uris {
+			if uri == fixtureTrackURI2 {
+				tracks = append(tracks, map[string]any{"__typename": "NotFound"})
+				continue
+			}
+			tracks = append(tracks, decoratedTrack(uri.(string), "Catalog title"))
+		}
+		writeJSON(t, w, map[string]any{"data": map[string]any{"tracks": tracks}})
+	})
+	c := newPFClient("fixture-token")
+	c.tracks = &trackCache{}
+	status := []byte(`{"item":{"uri":"` + fixtureTrackURI + `","type":"track","name":""}}`)
+	queue := []byte(`{"queue":[{"uri":"` + fixtureTrackURI + `","type":"track"},{"uri":"` + fixtureTrackURI2 + `","type":"track"}]}`)
+	for range 3 {
+		data, err := decoratePlayerTracks(t.Context(), c, status, &bytes.Buffer{})
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "Catalog title")
+	}
+	_, err := decoratePlayerTracks(t.Context(), c, queue, &bytes.Buffer{})
+	require.NoError(t, err)
+	_, err = decoratePlayerTracks(t.Context(), c, queue, &bytes.Buffer{})
+	require.NoError(t, err)
+	// Known tracks are looked up once; unknown ones each time.
+	assert.Equal(t, [][]any{{fixtureTrackURI}, {fixtureTrackURI2}, {fixtureTrackURI2}}, asked)
+}
+
+func TestTrackCacheStartsOverWhenFull(t *testing.T) {
+	c := &trackCache{}
+	for i := range trackCacheLimit {
+		c.store(map[string]objectMap{fixtureTrackID(i): {"name": "old"}})
+	}
+	found, missing := c.lookup([]string{fixtureTrackID(0)})
+	require.Len(t, found, 1)
+	require.Empty(t, missing)
+	c.store(map[string]objectMap{"spotify:track:new": {"name": "new"}})
+	found, missing = c.lookup([]string{fixtureTrackID(0), "spotify:track:new"})
+	assert.Equal(t, map[string]objectMap{"spotify:track:new": {"name": "new"}}, found)
+	assert.Equal(t, []string{fixtureTrackID(0)}, missing)
+
+	var none *trackCache
+	found, missing = none.lookup([]string{"a"})
+	assert.Empty(t, found)
+	assert.Equal(t, []string{"a"}, missing)
+	none.store(map[string]objectMap{"a": {}})
+}
+
 func TestDecoratePlayerTracksBatches(t *testing.T) {
 	var sizes []int
 	pfFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
