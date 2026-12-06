@@ -61,6 +61,9 @@ func callAPI(ctx context.Context, client *http.Client, base, token string, r req
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&payload)
 		msg := strings.TrimSpace(oneLine(payload.Error.Message))
+		if token != "" {
+			msg = strings.ReplaceAll(msg, token, "[redacted]")
+		}
 		if len(msg) > 400 {
 			msg = msg[:400]
 		}
@@ -72,7 +75,7 @@ func callAPI(ctx context.Context, client *http.Client, base, token string, r req
 		case 401:
 			hint = "check your credential or sign in again"
 		case 403:
-			hint = "check account permissions and token scopes; if using a web cookie try 'spotplay auth login'"
+			hint = "check account permissions and token scopes; for OAuth setup see 'spotplay help auth'"
 			if strings.HasPrefix(r.Path, "/me/player") {
 				hint += "; playback control requires Premium"
 			}
@@ -89,7 +92,7 @@ func callAPI(ctx context.Context, client *http.Client, base, token string, r req
 		if hint != "" {
 			msg += "; " + hint
 		}
-		return nil, fmt.Errorf("Spotify HTTP %d: %s", resp.StatusCode, strings.ReplaceAll(msg, token, "[redacted]"))
+		return nil, fmt.Errorf("Spotify HTTP %d: %s", resp.StatusCode, msg)
 	}
 	const maxBody = 8 << 20
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
