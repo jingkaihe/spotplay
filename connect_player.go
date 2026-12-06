@@ -1,0 +1,432 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+func connectPlayer(ctx context.Context, auth connectAuth, r request) ([]byte, error) {
+	return runConnectPlayer(ctx, auth, r, readConnect, openConnect)
+}
+
+type playerOpen func(context.Context, connectAuth) (*connectController, error)
+
+func runConnectPlayer(ctx context.Context, auth connectAuth, r request, read, open playerOpen) ([]byte, error) {
+	if r.Method == "GET" {
+		open = read // Cluster-only reads need no registered controller.
+	}
+	c, err := open(ctx, auth)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	return playerSnapshot(c.State, c.DeviceID).handle(ctx, r, c.Send)
+}
+
+// Only unreserved URL-segment characters are allowed. Never clean, trim or
+// escape an untrusted ID into another (possibly valid) device's route.
+var playerDeviceID = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,256}$`)
+
+func validPlayerDeviceID(id string) bool {
+	return id != "." && id != ".." && playerDeviceID.MatchString(id)
+}
+
+type playerCluster struct {
+	source, active string
+	devices        map[string]objectMap
+	player         objectMap
+}
+
+func playerSnapshot(raw objectMap, source string) playerCluster {
+	if nested := object(raw["cluster"]); nested != nil {
+		raw = nested
+	}
+	s := playerCluster{
+		source:  source,
+		devices: make(map[string]objectMap),
+		player:  object(raw["player_state"]),
+	}
+	devices := object(raw["devices"])
+	if devices == nil {
+		devices = object(raw["device"])
+	}
+	var flagged []string
+	for id, value := range devices {
+		d := object(value)
+		if info := object(d["device_info"]); info != nil {
+			d = info
+		}
+		// Observer registrations use hobs_<device id>. A read-only cluster
+		// fetch has no local ID, so also check the registration and capabilities.
+		if d == nil || !validPlayerDeviceID(id) || id == source || strings.HasPrefix(id, "hobs_") {
+			continue
+		}
+		if d["hidden"] == true || object(d["capabilities"])["hidden"] == true {
+			continue
+		}
+		s.devices[id] = d
+		if d["is_active"] == true || d["is_active_device"] == true || d["is_currently_playing"] == true {
+			flagged = append(flagged, id)
+		}
+	}
+	active, supplied := raw["active_device_id"]
+	s.active, _ = active.(string)
+	// Flags can fill in a missing ID, but must not override a malformed one.
+	if len(flagged) == 1 && (!supplied || active == "") {
+		s.active = flagged[0]
+	}
+	return s
+}
+
+type playerSend func(context.Context, string, string, any) error
+
+func (s playerCluster) handle(ctx context.Context, r request, send playerSend) ([]byte, error) {
+	switch r.Method + " " + r.Path {
+	case "GET /me/player/devices":
+		list := make([]objectMap, 0, len(s.devices))
+		for _, id := range slices.Sorted(maps.Keys(s.devices)) {
+			list = append(list, s.deviceView(id))
+		}
+		return json.Marshal(objectMap{"devices": list})
+	case "GET /me/player":
+		return json.Marshal(s.statusView())
+	case "GET /me/player/queue":
+		queue := []objectMap{}
+		for _, entry := range array(s.player["next_tracks"]) {
+			if item := playerItem(entry); item != nil {
+				queue = append(queue, item)
+			}
+		}
+		return json.Marshal(objectMap{"currently_playing": s.currentItem(), "queue": queue})
+	default:
+		return nil, s.command(ctx, r, send)
+	}
+}
+
+func playerCommandID() string {
+	var id [16]byte
+	rand.Read(id[:])
+	return hex.EncodeToString(id[:])
+}
+
+// Player requests are built locally. Refuse malformed or multi-target bodies
+// rather than turning a bad transfer into an active-device command.
+func singlePlayerValue(value any) string {
+	switch ids := value.(type) {
+	case []string:
+		if len(ids) == 1 {
+			return ids[0]
+		}
+	case []any:
+		if len(ids) == 1 {
+			id, _ := ids[0].(string)
+			return id
+		}
+	}
+	return ""
+}
+
+func (s playerCluster) targetDevice(r request) (string, error) {
+	target := s.active
+	switch {
+	case r.Method == "PUT" && r.Path == "/me/player":
+		target = singlePlayerValue(object(r.Body)["device_ids"])
+	case r.Query.Has("device_id"):
+		target = singlePlayerValue(r.Query["device_id"])
+	case target == "":
+		return "", errors.New("no active Connect device; choose an ID from 'spotplay devices'")
+	}
+	if !validPlayerDeviceID(target) {
+		return "", errors.New("missing or invalid Connect target ID")
+	}
+	d := s.devices[target]
+	if d == nil || d["is_restricted"] == true || d["is_offline"] == true {
+		return "", errors.New("Connect target unavailable; check 'spotplay devices'")
+	}
+	return target, nil
+}
+
+func (s playerCluster) command(ctx context.Context, r request, send playerSend) error {
+	if !validPlayerDeviceID(s.source) || strings.HasPrefix(s.source, "hobs_") {
+		return errors.New("missing or invalid local Connect controller ID")
+	}
+	target, err := s.targetDevice(r)
+	if err != nil {
+		return err
+	}
+	route := "/from/" + s.source + "/to/" + target
+	// Send once. A retry after an uncertain outcome could skip two tracks
+	// or append the same track twice.
+	switch r.Method + " " + r.Path {
+	case "PUT /me/player":
+		payload := objectMap{
+			"transfer_options": objectMap{"restore_paused": "restore"},
+			"command_id":       playerCommandID(),
+		}
+		return send(ctx, "POST", "/connect/transfer"+route, payload)
+	case "PUT /me/player/volume":
+		pct, err := strconv.Atoi(r.Query.Get("volume_percent"))
+		if err != nil || pct < 0 || pct > 100 {
+			return errors.New("invalid Connect volume percentage")
+		}
+		volume := (pct*65535 + 50) / 100
+		return send(ctx, "PUT", "/connect/volume"+route, objectMap{"volume": volume})
+	default:
+		command, err := playerCommandBody(r)
+		if err != nil {
+			return err
+		}
+		command["logging_params"] = objectMap{"command_id": playerCommandID()}
+		return send(ctx, "POST", "/player/command"+route, objectMap{"command": command})
+	}
+}
+
+func playerCommandBody(r request) (objectMap, error) {
+	switch r.Method + " " + r.Path {
+	case "PUT /me/player/play":
+		return playerPlayBody(r.Body)
+	case "PUT /me/player/pause":
+		return objectMap{"endpoint": "pause"}, nil
+	case "POST /me/player/next":
+		return objectMap{"endpoint": "skip_next"}, nil
+	case "POST /me/player/previous":
+		return objectMap{"endpoint": "skip_prev"}, nil
+	case "PUT /me/player/seek":
+		ms, err := strconv.ParseInt(r.Query.Get("position_ms"), 10, 64)
+		if err != nil || ms < 0 {
+			return nil, errors.New("invalid Connect seek position")
+		}
+		return objectMap{"endpoint": "seek_to", "value": ms}, nil
+	case "PUT /me/player/shuffle":
+		v := r.Query.Get("state")
+		if v != "true" && v != "false" {
+			return nil, errors.New("invalid Connect shuffle state")
+		}
+		return objectMap{"endpoint": "set_shuffling_context", "value": v == "true"}, nil
+	case "PUT /me/player/repeat":
+		mode := r.Query.Get("state")
+		if mode != "off" && mode != "track" && mode != "context" {
+			return nil, errors.New("invalid Connect repeat mode")
+		}
+		return objectMap{
+			"endpoint":          "set_options",
+			"repeating_track":   mode == "track",
+			"repeating_context": mode == "context",
+		}, nil
+	case "POST /me/player/queue":
+		uri, err := spotifyURI(r.Query.Get("uri"), "", "track", "episode")
+		if err != nil {
+			return nil, fmt.Errorf("Connect queue add: %w", err)
+		}
+		return objectMap{"endpoint": "add_to_queue", "track": objectMap{"uri": uri}}, nil
+	default:
+		return nil, fmt.Errorf("unsupported Connect request: %s %s", r.Method, r.Path)
+	}
+}
+
+func playerPlayBody(raw any) (objectMap, error) {
+	if raw == nil {
+		return objectMap{"endpoint": "resume"}, nil
+	}
+	body := object(raw)
+	contextURI, hasContext := body["context_uri"]
+	items, hasItems := body["uris"]
+	var uri string
+	var err error
+	switch {
+	case hasContext && hasItems:
+		return nil, errors.New("Connect play cannot combine context_uri and uris")
+	case hasContext:
+		uri, err = spotifyURI(playerString(contextURI), "", "album", "artist", "playlist")
+	case hasItems:
+		uri, err = spotifyURI(singlePlayerValue(items), "", "track", "episode")
+	default:
+		return nil, errors.New("Connect play requires context_uri or uris")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("Connect play: %w", err)
+	}
+	command := objectMap{
+		"endpoint": "play",
+		"context":  objectMap{"uri": uri, "url": "context://" + uri},
+	}
+	if hasItems {
+		command["options"] = objectMap{"skip_to": objectMap{"track_uri": uri}}
+	}
+	return command, nil
+}
+
+func playerString(values ...any) string {
+	for _, v := range values {
+		if s, ok := v.(string); ok && s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// The Connect snapshot encodes some protobuf integers (and track metadata)
+// as decimal strings. Keep unknown distinct from zero, e.g. a muted device.
+func playerNumber(values ...any) (int64, bool) {
+	for _, v := range values {
+		switch n := v.(type) {
+		case float64:
+			if n >= 0 && float64(int64(n)) == n {
+				return int64(n), true
+			}
+		case int:
+			if n >= 0 {
+				return int64(n), true
+			}
+		case int64:
+			if n >= 0 {
+				return n, true
+			}
+		case string, json.Number:
+			if i, err := strconv.ParseInt(fmt.Sprint(n), 10, 64); err == nil && i >= 0 {
+				return i, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func (s playerCluster) deviceView(id string) objectMap {
+	d := s.devices[id]
+	view := objectMap{
+		"id":            id,
+		"name":          playerString(d["name"], d["device_name"]),
+		"type":          playerString(d["device_type"]),
+		"is_active":     id == s.active,
+		"is_restricted": d["is_restricted"] == true,
+	}
+	if vol, ok := playerNumber(d["volume"]); ok && vol <= 65535 {
+		view["volume_percent"] = (vol*100 + 32767) / 65535
+	} else if pct, ok := playerNumber(d["volume_percent"]); ok && pct <= 100 {
+		view["volume_percent"] = pct
+	}
+	return view
+}
+
+func playerItem(entry any) objectMap {
+	d := object(entry)
+	if nested := object(d["track"]); nested != nil {
+		d = nested
+	}
+	uri := playerString(d["uri"])
+	parts := strings.SplitN(uri, ":", 3)
+	if len(parts) != 3 || parts[0] != "spotify" || parts[2] == "" {
+		return nil // Not a media item (e.g. a queue delimiter).
+	}
+	m := object(d["metadata"])
+	item := objectMap{
+		"uri":  uri,
+		"type": parts[1],
+		"name": playerString(m["title"], d["name"]),
+	}
+	if n, ok := playerNumber(m["duration"], d["duration_ms"]); ok {
+		item["duration_ms"] = n
+	}
+	if artists := playerArtists(m, d); len(artists) > 0 {
+		item["artists"] = artists
+	}
+	if name := playerString(m["show_name"], object(d["show"])["name"]); name != "" {
+		item["show"] = objectMap{"name": name}
+	}
+	return item
+}
+
+func playerArtists(metadata, track objectMap) []objectMap {
+	names := map[int]string{}
+	for k, v := range metadata {
+		suffix, numbered := strings.CutPrefix(k, "artist_name:")
+		switch {
+		case k == "artist_name":
+			names[0] = playerString(v)
+		case numbered:
+			if i, err := strconv.Atoi(suffix); err == nil && i > 0 && strconv.Itoa(i) == suffix {
+				names[i] = playerString(v)
+			}
+		}
+	}
+	var artists []objectMap
+	for _, k := range slices.Sorted(maps.Keys(names)) {
+		if names[k] != "" {
+			artists = append(artists, objectMap{"name": names[k]})
+		}
+	}
+	if len(artists) > 0 {
+		return artists
+	}
+	for _, a := range array(track["artists"]) {
+		if name := playerString(object(a)["name"]); name != "" {
+			artists = append(artists, objectMap{"name": name})
+		}
+	}
+	return artists
+}
+
+func (s playerCluster) currentItem() objectMap {
+	for _, key := range []string{"track", "current_track", "item"} {
+		if item := playerItem(s.player[key]); item != nil {
+			if n, ok := playerNumber(s.player["duration"]); ok && item["duration_ms"] == nil {
+				item["duration_ms"] = n
+			}
+			return item
+		}
+	}
+	return nil
+}
+
+func playerIsPlaying(p objectMap) bool {
+	// Connect may report is_playing even while paused. Other snapshots
+	// have only is_paused; do not mistake an absent flag for false.
+	if p["is_paused"] == true {
+		return false
+	}
+	if playing, ok := p["is_playing"].(bool); ok {
+		return playing
+	}
+	return p["is_paused"] == false
+}
+
+func (s playerCluster) statusView() objectMap {
+	p := s.player
+	if len(p) == 0 || s.devices[s.active] == nil {
+		return nil
+	}
+	opts := object(p["options"])
+	repeat := playerString(p["repeat_mode"], p["repeat"], "off")
+	if opts != nil {
+		switch {
+		case opts["repeating_track"] == true:
+			repeat = "track"
+		case opts["repeating_context"] == true:
+			repeat = "context"
+		default:
+			repeat = "off"
+		}
+	}
+	shuffle, ok := opts["shuffling_context"].(bool)
+	if !ok {
+		shuffle = p["shuffle"] == true
+	}
+	position, _ := playerNumber(p["position_as_of_timestamp"], p["position_ms"], p["position"])
+	return objectMap{
+		"device":        s.deviceView(s.active),
+		"item":          s.currentItem(),
+		"progress_ms":   position,
+		"is_playing":    playerIsPlaying(p),
+		"shuffle_state": shuffle,
+		"repeat_state":  repeat,
+	}
+}

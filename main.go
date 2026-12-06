@@ -16,20 +16,26 @@ import (
 
 const usage = `spotplay — control Spotify from the terminal
 
-Usage: spotplay [--json] COMMAND [options] [arguments]
+Usage: spotplay [--json] [--wait] [--transport auto|connect|web] COMMAND [options] [arguments]
 
-Start here: spotplay auth     (sign in with Chrome in a dedicated profile)
+--wait: for reads only, honor the rate-limit cooldown and retry a 429 once.
+auto uses private Connect for cookie-mode playback; catalog commands use the Web API.
+
+Start here: spotplay auth status     (offline; shows local session status)
 Then:       spotplay devices
 
 `
 
 const authHelp = `Authentication:
-  auth                                  Sign in with cookies (default: Chrome)
-  auth --mode cookies --browser chrome  Same as above; also supports chromium
+  auth                                  Check for a reusable spotplay Chrome session
+  auth --mode cookies --browser chrome  Same as above (no browser is opened)
+  auth --interactive                    Explicit opt-in to dedicated Chrome sign-in
   auth --mode oauth                     Sign in using OAuth with PKCE
+  auth status                           Show local credential and rate-limit status, offline
   auth logout                           Delete local spotplay credentials and profile
 
-Cookie sign-in uses a private spotplay browser profile, never your regular one.
+Default cookie mode reads spotplay's cache, not your personal Chrome profile.
+When it expires, choose OAuth or explicitly run auth --interactive to sign in.
 To bring your own sp_dc instead, set SPOTPLAY_COOKIE_FILE or SPOTPLAY_SP_DC.
 To use OAuth instead:
   1. Create a Web API app at https://developer.spotify.com/dashboard.
@@ -65,6 +71,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("spotplay", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	jsonMode := fs.Bool("json", false, "print the original Spotify JSON response")
+	wait := fs.Bool("wait", false, "wait out rate limits on reads")
+	transport := fs.String("transport", "auto", "auto, connect or web")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return help(out, "")
@@ -85,6 +93,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return help(out, args[0])
 	}
 	if args[0] == "auth" {
+		if len(args) > 1 && args[1] == "status" {
+			if len(args) != 2 {
+				return errors.New("usage: spotplay [--json] auth status")
+			}
+			return authStatus(out, *jsonMode)
+		}
 		err := authRun(ctx, args[1:], out)
 		if errors.Is(err, flag.ErrHelp) {
 			return help(out, "auth")
@@ -107,11 +121,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	token, err := accessToken(ctx)
-	if err != nil {
-		return err
-	}
-	data, err := callAPI(ctx, spotifyHTTP(), "https://api.spotify.com/v1", token, r)
+	data, err := withRateLimit(ctx, r, *wait, os.Stderr, func(ctx context.Context, r request) ([]byte, error) {
+		return spotifyCommand(ctx, r, *transport)
+	})
 	if err != nil {
 		return err
 	}

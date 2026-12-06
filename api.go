@@ -53,6 +53,9 @@ func callAPI(ctx context.Context, client *http.Client, base, token string, r req
 		return nil, fmt.Errorf("Spotify request failed: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, parseRateLimit(resp.Header.Get("Retry-After"), time.Now())
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var payload struct {
 			Error struct {
@@ -82,11 +85,6 @@ func callAPI(ctx context.Context, client *http.Client, base, token string, r req
 		case 404:
 			if strings.HasPrefix(r.Path, "/me/player") {
 				hint = "open Spotify on a device, then run 'spotplay devices'"
-			}
-		case 429:
-			hint = "try again later"
-			if v := resp.Header.Get("Retry-After"); v != "" {
-				hint = "retry after " + oneLine(v) + " seconds"
 			}
 		}
 		if hint != "" {

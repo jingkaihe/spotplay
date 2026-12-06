@@ -26,7 +26,7 @@ func itemRow(v any) string {
 			}
 		}
 	}
-	name := text(m["name"])
+	name := strings.TrimSpace(text(m["name"]))
 	if name == "" {
 		name = "(unavailable)"
 	}
@@ -96,9 +96,16 @@ func render(w io.Writer, r request, data []byte, jsonMode bool) error {
 		if key, ok := strings.CutPrefix(r.View, "search:"); ok {
 			m = object(m[key])
 		}
-		items := array(m["items"])
+		items, ok := m["items"].([]any)
+		if !ok {
+			return fmt.Errorf("unexpected Spotify response for %s: expected a page with an items array", r.Path)
+		}
 		if len(items) == 0 {
-			fmt.Fprintln(t, "No results.")
+			if strings.HasPrefix(r.Path, "/me/") && r.Path != "/me/playlists" {
+				fmt.Fprintf(t, "No saved %s on this page.\n", strings.TrimPrefix(r.Path, "/me/"))
+			} else {
+				fmt.Fprintln(t, "No results.")
+			}
 		} else {
 			for _, v := range items {
 				fmt.Fprintln(t, itemRow(v))
