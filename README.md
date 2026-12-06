@@ -87,22 +87,13 @@ If Spotify rate-limits you (HTTP 429), spotplay remembers the cooldown across ru
 
 ## TUI
 
-```sh
-spotplay tui
-spotplay tui --theme gruvbox-light --image-protocol none
-```
+`spotplay tui` shows what's playing with its cover art and the queue, and lets you search, browse and control playback from the keyboard. It needs the web session login. Press `?` for keys.
 
-`spotplay tui` shows what's playing with its cover art, the queue, and your devices, and lets you browse your music. It needs the web session login.
-
-- **Playback:** space plays or pauses, `n` and `p` skip, ←/→ seek 10 seconds, `+`/`-` change the volume, `s` and `r` toggle shuffle and repeat, and `D` picks a device.
-- **Browsing:** `/` searches songs, artists, albums, playlists, podcasts and episodes (tab switches between them), and `L` lists your playlists. ↑/↓ or `j`/`k` move, `u`/`d` move half a page as in vim, enter opens an artist, album, playlist or podcast, or plays a song and carries on with the rest of the album, playlist or artist. Episodes play on their own. `o` opens a song's album or an episode's podcast, `O` a song's artist, and esc goes back.
-- **Editing:** `a` adds a song or episode to the queue, and `x` removes it from the queue or, after you confirm with `y`, from the playlist you're browsing.
-
-Press `?` to list every key.
-
-The gruvbox theme follows your terminal's light or dark background unless you choose `--theme gruvbox-dark` or `gruvbox-light`. Cover art uses the Kitty graphics protocol in Kitty and Ghostty and inline images in iTerm2. It's detected over SSH too, but not inside tmux or other multiplexers; `--image-protocol` overrides detection, and `none` turns it off.
-
-The TUI reads playback every few seconds and shares the CLI's rate-limit cooldown, pausing its reads until it ends. It shows each change straight away and sends it once; if Spotify rejects it, the view goes back to what Spotify last reported.
+- Playing a song from an album, playlist or artist carries on with the rest of it.
+- The queue includes songs coming up from the album or playlist, and you can remove those too.
+- The gruvbox theme follows your terminal's background; `--theme gruvbox-dark` or `gruvbox-light` fixes it.
+- Cover art works in Kitty, Ghostty and iTerm2, including over SSH, but not inside tmux. `--image-protocol none` turns it off.
+- The TUI shares the CLI's rate-limit cooldown and stops refreshing until it ends.
 
 ## Settings
 
