@@ -45,6 +45,9 @@ func TestPlayerRequest(t *testing.T) {
 		{"queue list", "GET", "/me/player/queue", "queue", "", ""},
 		{"queue add " + id, "POST", "/me/player/queue", "mutation", "uri=spotify%3Atrack%3A" + id, ""},
 		{"queue add --device stereo https://open.spotify.com/episode/" + id, "POST", "/me/player/queue", "mutation", "device_id=stereo&uri=spotify%3Aepisode%3A" + id, ""},
+		{"queue remove spotify:track:" + id + " https://open.spotify.com/episode/" + id, "DELETE", "/me/player/queue", "mutation", "uris=spotify%3Atrack%3A" + id + "%2Cspotify%3Aepisode%3A" + id, ""},
+		{"play --context spotify:album:" + id + " spotify:track:" + id, "PUT", "/me/player/play", "mutation", "", `{"context_uri":"spotify:album:` + id + `","offset":{"uri":"spotify:track:` + id + `"}}`},
+		{"play --device stereo --context https://open.spotify.com/playlist/" + id + " " + id, "PUT", "/me/player/play", "mutation", "device_id=stereo", `{"context_uri":"spotify:playlist:` + id + `","offset":{"uri":"spotify:track:` + id + `"}}`},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			r, err := testutil.BuildRequest(strings.Fields(tc.command))
@@ -93,6 +96,12 @@ func TestPlayerRequestErrors(t *testing.T) {
 		{[]string{"queue", "list", "--device", "id"}, "unknown flag: --device"},
 		{[]string{"queue", "add"}, "accepts 1 arg"},
 		{[]string{"queue", "add", "spotify:album:4uLU6hMCjMI75M1A2tKUQC"}, "queue add:"},
+		{[]string{"queue", "remove"}, "expected 1 to 50"},
+		{[]string{"queue", "remove", "spotify:album:4uLU6hMCjMI75M1A2tKUQC"}, "item 1"},
+		{[]string{"play", "--context", "spotify:album:4uLU6hMCjMI75M1A2tKUQC"}, "--context needs the track"},
+		{[]string{"play", "--context", "spotify:album:4uLU6hMCjMI75M1A2tKUQC", "spotify:album:4uLU6hMCjMI75M1A2tKUQC"}, "--context needs the track"},
+		{[]string{"play", "--context", "spotify:track:4uLU6hMCjMI75M1A2tKUQC", "4uLU6hMCjMI75M1A2tKUQC"}, "--context: expected"},
+		{[]string{"pause", "--context", "x"}, "unknown flag: --context"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			_, err := testutil.BuildRequest(tc.args)

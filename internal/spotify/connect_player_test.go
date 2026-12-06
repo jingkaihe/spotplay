@@ -208,6 +208,110 @@ func TestConnectPlayerPlayURIs(t *testing.T) {
 	}
 }
 
+func TestConnectPlayerPlayInContext(t *testing.T) {
+	const id = "1234567890123456789012"
+	for _, kind := range []string{"album", "artist", "playlist"} {
+		t.Run(kind, func(t *testing.T) {
+			context := "spotify:" + kind + ":" + id
+			checkPlayerCommand(t, "play --context "+context+" spotify:episode:"+id, "desk", objectMap{
+				"endpoint": "play",
+				"context":  objectMap{"uri": context, "url": "context://" + context},
+				"options":  objectMap{"skip_to": objectMap{"track_uri": "spotify:episode:" + id}},
+			})
+		})
+	}
+	s := playerSnapshot(playerFixture(t), "controller")
+	for _, body := range []any{
+		objectMap{"offset": objectMap{"uri": "spotify:track:" + id}},
+		objectMap{"context_uri": "spotify:album:" + id, "offset": objectMap{"uri": "spotify:album:" + id}},
+		objectMap{"context_uri": "spotify:album:" + id, "offset": objectMap{"position": 3}},
+	} {
+		checkPlayerRejected(t, s, commands.Request{Method: "PUT", Path: "/me/player/play", Body: body})
+	}
+}
+
+// queueFixture is a Connect snapshot whose upcoming entries came from a queue
+// add and from the playing album, shaped like a live cluster.
+func queueFixture(t *testing.T) objectMap {
+	t.Helper()
+	raw := playerFixture(t)
+	var player objectMap
+	require.NoError(t, json.Unmarshal([]byte(`{
+  "is_playing": true,
+  "queue_revision": "6850320481869198105",
+  "track": {"uri": "spotify:track:aaaaaaaaaaaaaaaaaaaaaa", "uid": "u0", "provider": "context"},
+  "prev_tracks": [{"uri": "spotify:track:pppppppppppppppppppppp", "uid": "p1", "provider": "context"}],
+  "next_tracks": [
+    {"uri": "spotify:track:qqqqqqqqqqqqqqqqqqqqqq", "uid": "q1", "provider": "queue", "metadata": {"is_queued": "true"}},
+    {"uri": "spotify:track:bbbbbbbbbbbbbbbbbbbbbb", "uid": "u1", "provider": "context", "metadata": {"provider": "context"}},
+    {"uri": "spotify:track:cccccccccccccccccccccc", "uid": "u2", "provider": "context"},
+    {"uri": "spotify:track:bbbbbbbbbbbbbbbbbbbbbb", "uid": "u3", "provider": "context"},
+    {"uri": "spotify:delimiter", "uid": "d1", "provider": "context"}
+  ]
+}`), &player))
+	raw["player_state"] = player
+	return raw
+}
+
+func TestConnectPlayerQueueRemove(t *testing.T) {
+	s := playerSnapshot(queueFixture(t), "controller")
+	r := playerFixtureRequest(t, "queue remove spotify:track:bbbbbbbbbbbbbbbbbbbbbb spotify:track:qqqqqqqqqqqqqqqqqqqqqq")
+	var payload objectMap
+	send := func(_ context.Context, method, path string, body any) error {
+		assert.Equal(t, "POST", method)
+		assert.Equal(t, "/player/command/from/controller/to/desk", path)
+		payload = object(body)
+		return nil
+	}
+	_, err := s.handle(t.Context(), r, send)
+	require.NoError(t, err)
+	command := object(payload["command"])
+	checkPlayerCommandID(t, object(command["logging_params"])["command_id"])
+	delete(command, "logging_params")
+	wire, err := json.Marshal(command)
+	require.NoError(t, err)
+	// Every occurrence goes; the other entries are sent back unchanged.
+	assert.JSONEq(t, `{
+  "endpoint": "set_queue",
+  "queue_revision": "6850320481869198105",
+  "prev_tracks": [{"uri": "spotify:track:pppppppppppppppppppppp", "uid": "p1", "provider": "context"}],
+  "next_tracks": [
+    {"uri": "spotify:track:cccccccccccccccccccccc", "uid": "u2", "provider": "context"},
+    {"uri": "spotify:delimiter", "uid": "d1", "provider": "context"}
+  ]
+}`, string(wire))
+}
+
+func TestConnectPlayerQueueRemoveRefusals(t *testing.T) {
+	const missing = "queue remove spotify:track:zzzzzzzzzzzzzzzzzzzzzz"
+	const present = "queue remove spotify:track:cccccccccccccccccccccc"
+	for _, tc := range []struct {
+		name, cli string
+		edit      func(objectMap)
+		want      string
+	}{
+		{"not queued", missing, func(objectMap) {}, "not in the upcoming queue"},
+		{"restricted", present, func(p objectMap) {
+			p["restrictions"] = objectMap{"disallow_set_queue_reasons": []any{"ad_playing"}}
+		}, "doesn't allow editing its queue (ad_playing)"},
+		{"no revision", present, func(p objectMap) { delete(p, "queue_revision") }, "no queue revision"},
+		{"numeric revision", present, func(p objectMap) { p["queue_revision"] = 1.0 }, "no queue revision"},
+		{"nothing playing", present, func(p objectMap) { clear(p) }, "no queue revision"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := queueFixture(t)
+			tc.edit(object(raw["player_state"]))
+			s := playerSnapshot(raw, "controller")
+			send := func(context.Context, string, string, any) error {
+				require.Fail(t, "unexpected send")
+				return nil
+			}
+			_, err := s.handle(t.Context(), playerFixtureRequest(t, tc.cli), send)
+			assert.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
 func TestConnectPlayerQueueAdd(t *testing.T) {
 	const id = "1234567890123456789012"
 	const episode = "spotify:episode:" + id

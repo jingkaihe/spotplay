@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -40,8 +41,26 @@ func addPlayerCommands(root *cobra.Command, run requestRunner) {
 	queue := queueList
 	queue.use = "queue"
 	cmd := newPlayerCommand(queue, run)
-	cmd.AddCommand(newPlayerCommand(queueList, run), newPlayerCommand(queueAdd, run))
+	cmd.AddCommand(newPlayerCommand(queueList, run), newPlayerCommand(queueAdd, run), newQueueRemoveCommand(run))
 	root.AddCommand(cmd)
+}
+
+// MaxQueueRemovals bounds one 'queue remove' call.
+const MaxQueueRemovals = 50
+
+func newQueueRemoveCommand(run requestRunner) *cobra.Command {
+	cmd := requestCommand("remove URI...", "Remove tracks or episodes from the upcoming queue", nil, run, func(args []string) (Request, error) {
+		uris, err := catalogURIs(args, MaxQueueRemovals, "track", "episode")
+		if err != nil {
+			return Request{}, err
+		}
+		q := url.Values{"uris": {strings.Join(uris, ",")}}
+		return Request{Method: http.MethodDelete, Path: "/me/player/queue", Query: q, View: "mutation"}, nil
+	})
+	cmd.Long = "Remove every upcoming occurrence of up to 50 tracks or episodes from the active " +
+		"device's queue, including tracks coming up from the album or playlist that is playing. " +
+		"Needs the cookie sign-in (or --transport connect): the Web API can't remove queue items."
+	return cmd
 }
 
 // PlayerRequest builds the request that 'spotplay NAME ARGS...' sends to the
@@ -95,12 +114,21 @@ func newPlayerCommand(op playerOperation, run requestRunner) *cobra.Command {
 	default:
 		arity = cobra.ExactArgs(highest)
 	}
-	var device string
+	var device, context string
 	cmd := requestCommand(op.use, op.short, arity, run, func(args []string) (Request, error) {
-		return buildPlayerRequest(op, name, device, args)
+		r, err := buildPlayerRequest(op, name, device, args)
+		if err != nil || context == "" {
+			return r, err
+		}
+		return withPlayContext(r, context)
 	})
 	if name == "play" || name == "add" {
 		cmd.Long = op.short + ". URI accepts a Spotify URI, open.spotify.com URL, or bare track ID."
+	}
+	if name == "play" {
+		cmd.Long += " With --context, URI is the track or episode to start from in that album, " +
+			"playlist or artist, and playback continues with the rest of it."
+		cmd.Flags().StringVar(&context, "context", "", "album, playlist or artist to play URI in")
 	}
 	if op.device {
 		// Only operations with a device_id query parameter accept --device.
@@ -113,6 +141,20 @@ func newPlayerCommand(op playerOperation, run requestRunner) *cobra.Command {
 		})
 	}
 	return cmd
+}
+
+// withPlayContext turns 'play TRACK' into playing CONTEXT from TRACK.
+func withPlayContext(r Request, context string) (Request, error) {
+	uris := BodyURIs(r.Body, "uris")
+	if len(uris) != 1 {
+		return Request{}, fmt.Errorf("--context needs the track or episode to start from")
+	}
+	uri, err := SpotifyURI(context, "", "album", "playlist", "artist")
+	if err != nil {
+		return Request{}, fmt.Errorf("--context: %w", err)
+	}
+	r.Body = map[string]any{"context_uri": uri, "offset": map[string]any{"uri": uris[0]}}
+	return r, nil
 }
 
 func buildPlayerRequest(op playerOperation, name, device string, args []string) (Request, error) {

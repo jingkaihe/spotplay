@@ -94,18 +94,9 @@ func artistTopTracksID(path string) string {
 // artistTopTracks reads the artist page's Popular list: ten tracks with play
 // counts, plus the artist's audience figures.
 func (c *pfClient) artistTopTracks(ctx context.Context, id string) ([]byte, error) {
-	vars := objectMap{"uri": "spotify:artist:" + id, "locale": "", "includePrerelease": true}
-	data, err := c.query(ctx, "queryArtistOverview", vars, pfArtistOverview)
+	union, err := c.artistOverview(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	var raw objectMap
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, errors.New("Spotify catalog returned an invalid response")
-	}
-	union := object(object(raw["data"])["artistUnion"])
-	if text(union["__typename"]) != "Artist" {
-		return nil, errors.New("artist not found")
 	}
 	tracks := []objectMap{}
 	var uris []string
@@ -143,6 +134,25 @@ func (c *pfClient) artistTopTracks(ctx context.Context, id string) ([]byte, erro
 		artist["images"] = images
 	}
 	return json.Marshal(objectMap{"artist": artist, "tracks": tracks})
+}
+
+// artistOverview returns what the artist page shows: profile, stats, Popular
+// tracks and discography.
+func (c *pfClient) artistOverview(ctx context.Context, id string) (objectMap, error) {
+	vars := objectMap{"uri": "spotify:artist:" + id, "locale": "", "includePrerelease": true}
+	data, err := c.query(ctx, "queryArtistOverview", vars, pfArtistOverview)
+	if err != nil {
+		return nil, err
+	}
+	var raw objectMap
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, errors.New("Spotify catalog returned an invalid response")
+	}
+	union := object(object(raw["data"])["artistUnion"])
+	if text(union["__typename"]) != "Artist" {
+		return nil, errors.New("artist not found")
+	}
+	return union, nil
 }
 
 // track looks up one track with its play count.

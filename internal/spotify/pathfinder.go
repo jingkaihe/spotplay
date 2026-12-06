@@ -46,6 +46,7 @@ const (
 	pfDecorateTracks  = "383de00240775c39a6afe0b1055dc562b2a3930894201f9762f3fc32a74971c7"
 	pfGetTrack        = "e7b1bf4e95cb3d733d48b442f93006e9712fd504e8b88d7a82e6e3bac9306a6b"
 	pfArtistOverview  = "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7"
+	pfGetAlbum        = "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f"
 
 	// pfLikedSongsURI is the universal "Liked Songs" alias playlist the web
 	// player uses for saved tracks.
@@ -137,6 +138,12 @@ func callCatalog(ctx context.Context, client *http.Client, token string, r comma
 		return lookupTracks(ctx, r, c.track)
 	case r.Method == http.MethodGet && artistTopTracksID(r.Path) != "":
 		return c.artistTopTracks(ctx, artistTopTracksID(r.Path))
+	case r.Method == http.MethodGet && catalogPathID(r.Path, "/artists/", "/albums", "artist") != "":
+		limit, offset := pageParams(r)
+		return c.artistAlbums(ctx, catalogPathID(r.Path, "/artists/", "/albums", "artist"), limit, offset)
+	case r.Method == http.MethodGet && catalogPathID(r.Path, "/albums/", "/tracks", "album") != "":
+		limit, offset := pageParams(r)
+		return c.albumTracks(ctx, catalogPathID(r.Path, "/albums/", "/tracks", "album"), limit, offset)
 	case r.Method == http.MethodGet && (r.Path == "/me/tracks" || r.Path == "/me/albums" ||
 		r.Path == "/me/shows" || r.Path == "/me/episodes" || r.Path == "/me/audiobooks"):
 		return c.library(ctx, r)

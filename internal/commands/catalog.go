@@ -102,8 +102,55 @@ func newArtistCommand(run requestRunner) *cobra.Command {
 		"the artist's monthly listeners. Spotify's order weighs recent listening; sort by play " +
 		"count for all-time favourites. Needs the cookie sign-in: Spotify no longer offers artist " +
 		"top tracks to OAuth apps. ARTIST accepts a Spotify URI, open.spotify.com URL, or bare artist ID."
-	cmd.AddCommand(top)
+	page := pageOptions{limit: 20, minLimit: 1, maxLimit: 50}
+	albums := requestCommand("albums ARTIST", "List an artist's albums, singles and compilations", cobra.ExactArgs(1), run, func(args []string) (Request, error) {
+		q, err := page.query()
+		if err != nil {
+			return Request{}, err
+		}
+		id, err := catalogID(args[0], "artist")
+		if err != nil {
+			return Request{}, err
+		}
+		q.Set("include_groups", "album,single,compilation")
+		return Request{Method: http.MethodGet, Path: "/artists/" + id + "/albums", Query: q, View: "page"}, nil
+	})
+	albums.Long = "List an artist's albums, then singles and compilations. With the cookie sign-in " +
+		"this is the discography on the artist page, which may leave out older releases of prolific " +
+		"artists. ARTIST accepts a Spotify URI, open.spotify.com URL, or bare artist ID."
+	page.register(albums.Flags())
+	cmd.AddCommand(top, albums)
 	return cmd
+}
+
+func newAlbumCommand(run requestRunner) *cobra.Command {
+	cmd := commandGroup("album", "Look up albums")
+	page := pageOptions{limit: 50, minLimit: 1, maxLimit: 50}
+	tracks := requestCommand("tracks ALBUM", "List an album's tracks", cobra.ExactArgs(1), run, func(args []string) (Request, error) {
+		q, err := page.query()
+		if err != nil {
+			return Request{}, err
+		}
+		id, err := catalogID(args[0], "album")
+		if err != nil {
+			return Request{}, err
+		}
+		return Request{Method: http.MethodGet, Path: "/albums/" + id + "/tracks", Query: q, View: "page"}, nil
+	})
+	tracks.Long = "List an album's tracks in order. With the cookie sign-in they include play counts. " +
+		"ALBUM accepts a Spotify URI, open.spotify.com URL, or bare album ID."
+	page.register(tracks.Flags())
+	cmd.AddCommand(tracks)
+	return cmd
+}
+
+// catalogID validates a URI, URL or bare ID of one kind and returns its ID.
+func catalogID(raw, kind string) (string, error) {
+	uri, err := SpotifyURI(raw, kind, kind)
+	if err != nil {
+		return "", fmt.Errorf("expected an %s ID, URI, or URL: %w", kind, err)
+	}
+	return strings.TrimPrefix(uri, "spotify:"+kind+":"), nil
 }
 
 func newLibraryCommand(run requestRunner) *cobra.Command {

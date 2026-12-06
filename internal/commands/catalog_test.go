@@ -36,6 +36,10 @@ func TestCatalogRequest(t *testing.T) {
 		{[]string{"track", "info", catalogID, share + "track/" + catalogID + "?si=x", catalogTrack}, "GET", "/tracks", "tracks", url.Values{"ids": {catalogID + "," + catalogID + "," + catalogID}}, ""},
 		{[]string{"artist", "top", share + "intl-de/artist/" + catalogID}, "GET", "/artists/" + catalogID + "/top-tracks", "tracks", nil, ""},
 		{[]string{"artist", "top", catalogID}, "GET", "/artists/" + catalogID + "/top-tracks", "tracks", nil, ""},
+		{[]string{"artist", "albums", "spotify:artist:" + catalogID}, "GET", "/artists/" + catalogID + "/albums", "page", url.Values{"include_groups": {"album,single,compilation"}, "limit": {"20"}, "offset": {"0"}}, ""},
+		{[]string{"artist", "albums", "--limit=50", "--offset=20", share + "artist/" + catalogID}, "GET", "/artists/" + catalogID + "/albums", "page", url.Values{"include_groups": {"album,single,compilation"}, "limit": {"50"}, "offset": {"20"}}, ""},
+		{[]string{"album", "tracks", catalogAlbum}, "GET", "/albums/" + catalogID + "/tracks", "page", url.Values{"limit": {"50"}, "offset": {"0"}}, ""},
+		{[]string{"album", "tracks", "--limit=10", "--offset=50", share + "album/" + catalogID + "?si=x"}, "GET", "/albums/" + catalogID + "/tracks", "page", url.Values{"limit": {"10"}, "offset": {"50"}}, ""},
 		{[]string{"library", "list"}, "GET", "/me/tracks", "page", url.Values{"limit": {"20"}, "offset": {"0"}}, ""},
 		{[]string{"library", "list", "--type", "album", "--limit", "50", "--offset=3"}, "GET", "/me/albums", "page", url.Values{"limit": {"50"}, "offset": {"3"}}, ""},
 		{[]string{"library", "save", catalogTrack, share + "album/" + catalogID + "?si=share"}, "PUT", "/me/library", "mutation", url.Values{"uris": {catalogTrack + "," + catalogAlbum}}, ""},
@@ -105,6 +109,10 @@ func TestCatalogRequestErrors(t *testing.T) {
 		{"track", "expected"}, {"track info", "expected 1 to 50"}, {"track info " + catalogAlbum, "track 1"},
 		{"track info " + catalogID + " nope", "track 2"},
 		{"artist", "expected"}, {"artist top", "accepts 1 arg"}, {"artist top " + catalogTrack, "artist ID"},
+		{"artist albums", "accepts 1 arg"}, {"artist albums " + catalogAlbum, "artist ID"},
+		{"artist albums --limit=51 " + catalogID, "limit"},
+		{"album", "expected"}, {"album tracks", "accepts 1 arg"}, {"album tracks " + catalogTrack, "album ID"},
+		{"album tracks --limit=0 " + catalogID, "limit"}, {"album tracks --offset=-1 " + catalogID, "offset"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			r, err := testutil.BuildRequest(strings.Fields(tc.command))
@@ -124,7 +132,7 @@ func TestCatalogBatchLimits(t *testing.T) {
 	}{
 		{"library save", 40}, {"library remove", 40}, {"library contains", 40},
 		{"playlist add " + catalogPlaylistID, 100}, {"playlist remove " + catalogPlaylistID, 100},
-		{"track info", 50},
+		{"track info", 50}, {"queue remove", 50},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			args := append(strings.Fields(tc.command), slices.Repeat([]string{catalogTrack}, tc.max)...)

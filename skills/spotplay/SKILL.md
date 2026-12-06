@@ -1,6 +1,6 @@
 ---
 name: spotplay
-description: Control Spotify with the spotplay CLI. Use when users want to search music, look up tracks, artists' popular tracks and play counts, control playback or Connect devices, manage the queue, library, or playlists.
+description: Control Spotify with the spotplay CLI. Use when users want to search music, look up tracks, albums, artists' popular tracks, albums and play counts, control playback or Connect devices, manage the queue, library, or playlists.
 ---
 
 # spotplay
@@ -22,10 +22,13 @@ description: Control Spotify with the spotplay CLI. Use when users want to searc
 spotplay --json search --type track --limit 5 'daft punk one more time'  # types: track album artist playlist show episode audiobook; limit 0-10
 spotplay --json track info TRACK...        # up to 50 per call, in input order; unknown tracks are null
 spotplay --json artist top ARTIST          # Popular list (10 tracks) with play counts and monthly listeners
+spotplay --json artist albums [--limit 1-50] [--offset N] ARTIST   # albums, then singles and compilations
+spotplay --json album tracks [--limit 1-50] [--offset N] ALBUM     # in order; cookie login adds play counts
 spotplay --json status
 spotplay --json devices
 spotplay --json transfer DEVICE_ID
 spotplay --json play [--device ID] [URI]   # no URI resumes; track/episode/album/artist/playlist
+spotplay --json play --context ALBUM|PLAYLIST|ARTIST TRACK   # start TRACK and continue with the rest
 spotplay --json pause|next|previous [--device ID]
 spotplay --json volume [--device ID] 0-100
 spotplay --json seek [--device ID] POSITION_MS
@@ -33,6 +36,7 @@ spotplay --json repeat [--device ID] off|track|context
 spotplay --json shuffle [--device ID] on|off
 spotplay --json queue
 spotplay --json queue add [--device ID] URI   # track or episode
+spotplay --json queue remove URI...           # every upcoming occurrence, up to 50; cookie login or --transport connect
 
 spotplay --json library list [--type track|album|show|episode|audiobook] [--limit 1-50] [--offset N]
 spotplay --json library save|remove|contains URI...   # up to 40
@@ -42,7 +46,7 @@ spotplay --json playlist create [--public] [--description TEXT] 'Name'   # priva
 spotplay --json playlist add|remove PLAYLIST URI...                       # up to 100 tracks/episodes
 ```
 
-URIs may be `spotify:TYPE:ID` or `https://open.spotify.com/...` links; `PLAYLIST`, `TRACK` and `ARTIST` also accept a bare ID. Omitting `--device` targets the active device. If no device is listed, ask the user to open Spotify on one. Player control generally needs Premium.
+URIs may be `spotify:TYPE:ID` or `https://open.spotify.com/...` links; `PLAYLIST`, `TRACK`, `ALBUM` and `ARTIST` also accept a bare ID. Omitting `--device` targets the active device. If no device is listed, ask the user to open Spotify on one. Player control generally needs Premium.
 
 Track objects carry `id`, `uri`, `name`, `artists[]` (with `uri`), `album` (with `uri` and `images[]`, largest first) and `duration_ms`. With the default cookie login, catalog results add `explicit` and `is_playable`, and `track info` and `artist top` add `playcount`. `artist top` follows Spotify's Popular order, which weighs recent listening; sort by `playcount` when the user asks for the most played tracks, and use `track info` for play counts of other tracks. `artist top` needs the cookie login; with OAuth, tell the user it is unavailable.
 

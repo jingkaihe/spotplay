@@ -1,7 +1,9 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
 )
@@ -14,9 +16,33 @@ func AddCommands(root *cobra.Command, run func(*cobra.Command, Request) error) {
 		newSearchCommand(run),
 		newTrackCommand(run),
 		newArtistCommand(run),
+		newAlbumCommand(run),
 		newLibraryCommand(run),
 		newPlaylistCommand(run),
 	)
+}
+
+// Build parses a player or catalog command line, such as
+// Build("queue", "add", uri), into the request the CLI would send, with the
+// same validation. Put "--" before untrusted positional text.
+func Build(args ...string) (Request, error) {
+	root := &cobra.Command{Use: "spotplay", SilenceErrors: true, SilenceUsage: true}
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	root.SetArgs(append([]string{}, args...))
+	var r Request
+	built := false
+	AddCommands(root, func(_ *cobra.Command, request Request) error {
+		r, built = request, true
+		return nil
+	})
+	if err := root.Execute(); err != nil {
+		return Request{}, err
+	}
+	if !built {
+		return Request{}, errors.New("expected a player or catalog action")
+	}
+	return r, nil
 }
 
 type requestRunner func(*cobra.Command, Request) error

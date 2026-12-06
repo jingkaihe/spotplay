@@ -189,13 +189,59 @@ func (s playerCluster) command(ctx context.Context, r commands.Request, send pla
 		volume := (pct*65535 + 50) / 100
 		return send(ctx, "PUT", "/connect/volume"+route, objectMap{"volume": volume})
 	default:
-		command, err := playerCommandBody(r)
+		var command objectMap
+		if r.Method+" "+r.Path == "DELETE /me/player/queue" {
+			command, err = s.removeFromQueue(r)
+		} else {
+			command, err = playerCommandBody(r)
+		}
 		if err != nil {
 			return err
 		}
 		command["logging_params"] = objectMap{"command_id": playerCommandID()}
 		return send(ctx, "POST", "/player/command"+route, objectMap{"command": command})
 	}
+}
+
+// removeFromQueue edits the queue the way the web player does: it sends back
+// the upcoming entries it was given, as given, minus the removed ones. The
+// revision lets Spotify refuse an edit of a queue that has since changed.
+func (s playerCluster) removeFromQueue(r commands.Request) (objectMap, error) {
+	if reasons := array(object(s.player["restrictions"])["disallow_set_queue_reasons"]); len(reasons) > 0 {
+		return nil, fmt.Errorf("the playing device doesn't allow editing its queue (%s)", text(reasons[0]))
+	}
+	revision, _ := s.player["queue_revision"].(string)
+	if revision == "" {
+		return nil, errors.New("Connect snapshot has no queue revision; nothing was removed")
+	}
+	remove := map[string]bool{}
+	for _, raw := range strings.Split(r.Query.Get("uris"), ",") {
+		uri, err := commands.SpotifyURI(raw, "", "track", "episode")
+		if err != nil {
+			return nil, fmt.Errorf("Connect queue remove: %w", err)
+		}
+		remove[uri] = true
+	}
+	next := array(s.player["next_tracks"])
+	kept := make([]any, 0, len(next))
+	for _, entry := range next {
+		if !remove[playerString(object(entry)["uri"])] {
+			kept = append(kept, entry)
+		}
+	}
+	if len(kept) == len(next) {
+		return nil, errors.New("not in the upcoming queue; check 'spotplay queue'")
+	}
+	previous := array(s.player["prev_tracks"])
+	if previous == nil {
+		previous = []any{}
+	}
+	return objectMap{
+		"endpoint":       "set_queue",
+		"next_tracks":    kept,
+		"prev_tracks":    previous,
+		"queue_revision": revision,
+	}, nil
 }
 
 func playerCommandBody(r commands.Request) (objectMap, error) {
@@ -248,15 +294,22 @@ func playerPlayBody(raw any) (objectMap, error) {
 	body := object(raw)
 	contextURI, hasContext := body["context_uri"]
 	items, hasItems := body["uris"]
-	var uri string
+	offset, hasOffset := body["offset"]
+	var uri, start string
 	var err error
 	switch {
 	case hasContext && hasItems:
 		return nil, errors.New("Connect play cannot combine context_uri and uris")
+	case hasOffset && !hasContext:
+		return nil, errors.New("Connect play offset needs a context_uri")
 	case hasContext:
 		uri, err = commands.SpotifyURI(playerString(contextURI), "", "album", "artist", "playlist")
+		if err == nil && hasOffset {
+			start, err = commands.SpotifyURI(playerString(object(offset)["uri"]), "", "track", "episode")
+		}
 	case hasItems:
 		uri, err = commands.SpotifyURI(singlePlayerValue(items), "", "track", "episode")
+		start = uri
 	default:
 		return nil, errors.New("Connect play requires context_uri or uris")
 	}
@@ -267,8 +320,8 @@ func playerPlayBody(raw any) (objectMap, error) {
 		"endpoint": "play",
 		"context":  objectMap{"uri": uri, "url": "context://" + uri},
 	}
-	if hasItems {
-		command["options"] = objectMap{"skip_to": objectMap{"track_uri": uri}}
+	if start != "" {
+		command["options"] = objectMap{"skip_to": objectMap{"track_uri": start}}
 	}
 	return command, nil
 }
