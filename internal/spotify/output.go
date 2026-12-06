@@ -19,6 +19,39 @@ func array(v any) []any      { x, _ := v.([]any); return x }
 func text(v any) string      { s, _ := v.(string); return oneLine(s) }
 
 func itemRow(v any) string {
+	name, by, uri := itemFields(v)
+	return strings.Join([]string{name, by, uri}, "\t")
+}
+
+// trackRow adds the album, length and play count (when known) to a track.
+// Unknown tracks keep their row, labelled with the URI that was requested.
+func trackRow(v any, requested string) string {
+	m := object(v)
+	if m == nil {
+		return strings.Join([]string{"(unavailable)", "", "", "", "", requested}, "\t")
+	}
+	name, by, uri := itemFields(m)
+	length := ""
+	if _, ok := m["duration_ms"].(float64); ok {
+		length = clock(m["duration_ms"])
+	}
+	plays := ""
+	if n, ok := m["playcount"].(float64); ok {
+		plays = groupDigits(int64(n)) + " plays"
+	}
+	album := text(object(m["album"])["name"])
+	return strings.Join([]string{name, by, album, length, plays, uri}, "\t")
+}
+
+func groupDigits(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	for i := len(s) - 3; i > 0 && s[i-1] != '-'; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+func itemFields(v any) (name, by, uri string) {
 	m := object(v)
 	if m["name"] == nil && m["uri"] == nil {
 		for _, k := range []string{"item", "track", "album", "episode", "show", "audiobook"} {
@@ -28,27 +61,27 @@ func itemRow(v any) string {
 			}
 		}
 	}
-	name := strings.TrimSpace(text(m["name"]))
+	name = strings.TrimSpace(text(m["name"]))
 	if name == "" {
 		name = "(unavailable)"
 	}
-	var by []string
+	var names []string
 	for _, k := range []string{"artists", "authors"} {
 		for _, a := range array(m[k]) {
 			if n := text(object(a)["name"]); n != "" {
-				by = append(by, n)
+				names = append(names, n)
 			}
 		}
 	}
-	if len(by) == 0 {
+	if len(names) == 0 {
 		for _, s := range []string{text(object(m["owner"])["display_name"]), text(object(m["show"])["name"]), text(m["publisher"])} {
 			if s != "" {
-				by = append(by, s)
+				names = append(names, s)
 				break
 			}
 		}
 	}
-	return strings.Join([]string{name, strings.Join(by, ", "), text(m["uri"])}, "\t")
+	return name, strings.Join(names, ", "), text(m["uri"])
 }
 func clock(v any) string {
 	ms, _ := v.(float64)
@@ -120,6 +153,22 @@ func Render(w io.Writer, r commands.Request, data []byte, jsonMode bool) error {
 			if len(items) > 0 {
 				fmt.Fprintf(t, "Next page: --offset %d\n", offset+len(items))
 			}
+		}
+	case r.View == "tracks":
+		tracks := array(m["tracks"])
+		if len(tracks) == 0 {
+			fmt.Fprintln(t, "No tracks.")
+		}
+		var requested []string
+		if ids := r.Query.Get("ids"); ids != "" {
+			requested = strings.Split(ids, ",")
+		}
+		for n, v := range tracks {
+			uri := ""
+			if n < len(requested) {
+				uri = "spotify:track:" + requested[n]
+			}
+			fmt.Fprintf(t, "%d\t%s\n", n+1, trackRow(v, uri))
 		}
 	case r.View == "devices":
 		devices := array(m["devices"])

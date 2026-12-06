@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -25,6 +26,40 @@ func oneLine(s string) string {
 		}
 		return r
 	}, s)
+}
+
+type apiStatusError struct {
+	status int
+	msg    string
+}
+
+func (e *apiStatusError) Error() string {
+	return fmt.Sprintf("Spotify HTTP %d: %s", e.status, e.msg)
+}
+
+// callWebAPI sends a request to the public Web API, expanding the requests
+// spotplay models but Spotify no longer serves to Development Mode apps.
+func callWebAPI(ctx context.Context, client *http.Client, base, token string, r commands.Request) ([]byte, error) {
+	if r.Method == http.MethodGet && r.Path == "/tracks" {
+		// GET /tracks?ids= was removed in February 2026; fetch tracks one by one.
+		return lookupTracks(ctx, r, func(ctx context.Context, id string) (objectMap, error) {
+			one := commands.Request{Method: http.MethodGet, Path: "/tracks/" + url.PathEscape(id)}
+			data, err := callAPI(ctx, client, base, token, one)
+			var status *apiStatusError
+			if errors.As(err, &status) && status.status == http.StatusNotFound {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			var track objectMap
+			if err := json.Unmarshal(data, &track); err != nil {
+				return nil, errors.New("Spotify returned an invalid track")
+			}
+			return track, nil
+		})
+	}
+	return callAPI(ctx, client, base, token, r)
 }
 
 // Never retry a write: Spotify may have accepted it even if the reply was lost.
@@ -92,7 +127,7 @@ func callAPI(ctx context.Context, client *http.Client, base, token string, r com
 		if hint != "" {
 			msg += "; " + hint
 		}
-		return nil, fmt.Errorf("Spotify HTTP %d: %s", resp.StatusCode, msg)
+		return nil, &apiStatusError{status: resp.StatusCode, msg: msg}
 	}
 	const maxBody = 8 << 20
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))

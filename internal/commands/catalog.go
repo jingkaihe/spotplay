@@ -61,6 +61,33 @@ func newSearchCommand(run requestRunner) *cobra.Command {
 	return cmd
 }
 
+// MaxTrackLookups bounds one 'track info' call; each track is a request.
+const MaxTrackLookups = 50
+
+func newTrackCommand(run requestRunner) *cobra.Command {
+	cmd := commandGroup("track", "Look up tracks")
+	info := requestCommand("info TRACK...", "Show details and play counts for up to 50 tracks", nil, run, func(args []string) (Request, error) {
+		if len(args) < 1 || len(args) > MaxTrackLookups {
+			return Request{}, fmt.Errorf("expected 1 to %d tracks, got %d", MaxTrackLookups, len(args))
+		}
+		ids := make([]string, len(args))
+		for i, arg := range args {
+			uri, err := SpotifyURI(arg, "track", "track")
+			if err != nil {
+				return Request{}, fmt.Errorf("track %d: %w", i+1, err)
+			}
+			ids[i] = strings.TrimPrefix(uri, "spotify:track:")
+		}
+		q := url.Values{"ids": {strings.Join(ids, ",")}}
+		return Request{Method: http.MethodGet, Path: "/tracks", Query: q, View: "tracks"}, nil
+	})
+	info.Long = "Show the name, artists, album, duration and cover art of up to 50 tracks, " +
+		"in input order. Play counts need the cookie sign-in. TRACK accepts a Spotify URI, " +
+		"open.spotify.com URL, or bare track ID. With --json, unknown tracks are null."
+	cmd.AddCommand(info)
+	return cmd
+}
+
 func newLibraryCommand(run requestRunner) *cobra.Command {
 	cmd := commandGroup("library", "List and manage saved items")
 	const kinds = "track, album, show, episode, or audiobook"

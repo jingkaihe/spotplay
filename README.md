@@ -58,6 +58,7 @@ Open Spotify on a phone, computer, or speaker before controlling playback; if no
 
 ```sh
 spotplay search --limit 5 'Daft Punk'
+spotplay track info spotify:track:3n3Ppam7vgaVa1iaRUc9Lp 0DiWol3AO6WpXZgp0goxAV
 spotplay devices
 spotplay transfer DEVICE_ID
 spotplay play spotify:track:3n3Ppam7vgaVa1iaRUc9Lp
@@ -70,6 +71,8 @@ spotplay playlist create 'Evening listening'
 spotplay playlist add PLAYLIST_ID spotify:track:3n3Ppam7vgaVa1iaRUc9Lp
 spotplay --json playlist list
 ```
+
+`track info` looks up to 50 tracks at once; with the web session login it also shows their play counts.
 
 Run `spotplay help` to list commands, or `spotplay help playlist items` for a specific command. Global flags work before or after the command, and command flags can appear before or after positional arguments. Use `--` before arguments that start with a dash. Run `spotplay completion --help` for shell completion setup.
 

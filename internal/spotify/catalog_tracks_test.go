@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,5 +147,103 @@ func TestDecoratePlayerTracksSkipsWithoutTracks(t *testing.T) {
 		data, err := decoratePlayerTracks(t.Context(), newPFClient("fixture-token"), []byte(snapshot), &bytes.Buffer{})
 		require.NoError(t, err)
 		assert.Equal(t, snapshot, string(data))
+	}
+}
+
+func TestCatalogTrackInfo(t *testing.T) {
+	var mu sync.Mutex
+	asked := map[string]int{}
+	client := pfFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
+		op, vars := pfOperation(t, r)
+		assert.Equal(t, "getTrack", op)
+		uri, _ := vars["uri"].(string)
+		mu.Lock()
+		asked[uri]++
+		mu.Unlock()
+		if uri != fixtureTrackURI {
+			writeJSON(t, w, map[string]any{"data": map[string]any{"trackUnion": map[string]any{
+				"__typename": "NotFound",
+			}}})
+			return
+		}
+		track := decoratedTrack(uri, "One More Time")
+		track["playcount"] = "1234567"
+		writeJSON(t, w, map[string]any{"data": map[string]any{"trackUnion": track}})
+	})
+	r, err := testutil.BuildRequest([]string{"track", "info", fixtureTrackURI, fixtureTrackURI2, fixtureTrackURI})
+	require.NoError(t, err)
+	data, err := callCatalog(t.Context(), client, "fixture-token", r)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{fixtureTrackURI: 1, fixtureTrackURI2: 1}, asked, "one lookup per distinct track")
+	var out struct {
+		Tracks []map[string]any `json:"tracks"`
+	}
+	require.NoError(t, json.Unmarshal(data, &out))
+	require.Len(t, out.Tracks, 3)
+	assert.Equal(t, "One More Time", out.Tracks[0]["name"])
+	assert.Equal(t, float64(1234567), out.Tracks[0]["playcount"])
+	assert.Nil(t, out.Tracks[1], "unknown track")
+	assert.Equal(t, out.Tracks[0], out.Tracks[2])
+
+	var text bytes.Buffer
+	require.NoError(t, Render(&text, r, data, false))
+	lines := strings.Split(strings.TrimSpace(text.String()), "\n")
+	require.Len(t, lines, 3)
+	assert.Equal(t, []string{"1", "One", "More", "Time", "Band", "Record", "0:01", "1,234,567", "plays", fixtureTrackURI},
+		strings.Fields(lines[0]))
+	assert.Equal(t, []string{"2", "(unavailable)", fixtureTrackURI2}, strings.Fields(lines[1]))
+}
+
+func TestCatalogTrackInfoStopsOnRateLimit(t *testing.T) {
+	var calls atomic.Int32
+	client := pfFixtureServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	args := []string{"track", "info"}
+	for i := range 20 {
+		args = append(args, fixtureTrackID(i))
+	}
+	r, err := testutil.BuildRequest(args)
+	require.NoError(t, err)
+	_, err = callCatalog(t.Context(), client, "fixture-token", r)
+	var limit *rateLimitError
+	require.ErrorAs(t, err, &limit)
+	assert.LessOrEqual(t, calls.Load(), int32(lookupConcurrency), "lookups continued after a 429")
+}
+
+func TestWebAPITrackInfo(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer oauth-token", r.Header.Get("Authorization"))
+		switch r.URL.Path {
+		case "/v1/tracks/3n3Ppam7vgaVa1iaRUc9Lp":
+			fmt.Fprint(w, `{"name":"Found","uri":"spotify:track:3n3Ppam7vgaVa1iaRUc9Lp","album":{"images":[{"url":"https://img"}]}}`)
+		case "/v1/tracks/0DiWol3AO6WpXZgp0goxAV":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":{"status":404,"message":"Resource not found"}}`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	r, err := testutil.BuildRequest([]string{"track", "info", fixtureTrackURI, fixtureTrackURI2})
+	require.NoError(t, err)
+	data, err := callWebAPI(t.Context(), srv.Client(), srv.URL+"/v1", "oauth-token", r)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"tracks":[
+		{"name":"Found","uri":"spotify:track:3n3Ppam7vgaVa1iaRUc9Lp","album":{"images":[{"url":"https://img"}]}},
+		null
+	]}`, string(data))
+
+	r, err = testutil.BuildRequest([]string{"track", "info", fixtureTrackID(1)})
+	require.NoError(t, err)
+	_, err = callWebAPI(t.Context(), srv.Client(), srv.URL+"/v1", "oauth-token", r)
+	require.ErrorContains(t, err, "Spotify HTTP 400")
+}
+
+func TestGroupDigits(t *testing.T) {
+	for n, want := range map[int64]string{0: "0", 999: "999", 1000: "1,000", 2592720581: "2,592,720,581", -1234: "-1,234"} {
+		assert.Equal(t, want, groupDigits(n))
 	}
 }

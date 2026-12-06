@@ -10,7 +10,12 @@ import (
 // decides how to execute and render those requests.
 func AddCommands(root *cobra.Command, run func(*cobra.Command, Request) error) {
 	addPlayerCommands(root, run)
-	root.AddCommand(newSearchCommand(run), newLibraryCommand(run), newPlaylistCommand(run))
+	root.AddCommand(
+		newSearchCommand(run),
+		newTrackCommand(run),
+		newLibraryCommand(run),
+		newPlaylistCommand(run),
+	)
 }
 
 type requestRunner func(*cobra.Command, Request) error

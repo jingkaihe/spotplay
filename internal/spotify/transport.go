@@ -52,7 +52,7 @@ func spotifyCommand(ctx context.Context, r commands.Request, transport string, n
 	if spdc {
 		return callCatalog(ctx, spotifyHTTP(), token, r)
 	}
-	return callAPI(ctx, spotifyHTTP(), "https://api.spotify.com/v1", token, r)
+	return callWebAPI(ctx, spotifyHTTP(), "https://api.spotify.com/v1", token, r)
 }
 
 func playerReadsTracks(r commands.Request) bool {
