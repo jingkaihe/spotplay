@@ -16,33 +16,20 @@ Archives are also on [GitHub releases](https://github.com/jingkaihe/spotplay/rel
 
 ## Sign in
 
-By default spotplay signs in with your Spotify web session, so you don't need a developer account:
+Sign in to [open.spotify.com](https://open.spotify.com) in your browser, then run `spotplay auth`. On macOS with Chrome it offers to import your session; otherwise paste the `sp_dc` cookie from your browser's DevTools (Application → Cookies → `https://open.spotify.com`). For scripts, set `SPOTPLAY_SP_DC` or `SPOTPLAY_COOKIE_FILE` instead.
 
-1. Sign in to [open.spotify.com](https://open.spotify.com) in your browser.
-2. Run `spotplay auth`, or `spotplay auth login --mode cookies` to select cookie login explicitly.
-
-On macOS with Google Chrome, spotplay offers to import the session cookie for you (macOS may ask for Keychain access). Otherwise, paste the `sp_dc` cookie value from your browser's DevTools (Application → Cookies → `https://open.spotify.com`). For scripts, set `SPOTPLAY_SP_DC` or point `SPOTPLAY_COOKIE_FILE` at a file containing the value.
-
-This sign-in uses the same unofficial APIs as the Spotify web player, which Spotify can change without notice. If commands start failing, sign in again or switch to OAuth.
+This web session login uses unofficial APIs that Spotify can change; if commands start failing, sign in again.
 
 ### Spotify OAuth
 
-To use Spotify's official Web API instead:
+To use Spotify's official Web API instead, create an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) with **Web API** and the redirect URI `http://127.0.0.1:43821/callback`, then run `spotplay auth login --mode oauth` and paste its Client ID. The app's owner needs Premium, and other accounts must be added under **Users Management**.
 
-1. Create an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) and select **Web API**. Development-mode apps need a Premium owner; add other accounts under **Users Management**.
-2. Add the redirect URI `http://127.0.0.1:43821/callback` exactly (use `127.0.0.1`, not `localhost`) and copy the **Client ID**. You don't need the client secret.
-3. Run `spotplay auth login --mode oauth`, paste the Client ID, and open the printed URL on the same computer.
-
-Set `SPOTPLAY_AUTH_MODE=oauth` to make OAuth the default. If both logins exist, the web session login takes precedence.
-
-### Managing your login
+With OAuth, `artist top` and the TUI aren't available, and `queue remove` needs `--transport connect`. If both logins exist, the web session login is used.
 
 ```sh
-spotplay auth status    # Show the saved login and token expiry (offline)
-spotplay auth logout    # Delete the credentials stored on this computer
+spotplay auth status    # Show the saved login (offline)
+spotplay auth logout    # Delete the saved credentials
 ```
-
-Credentials are stored owner-only in `~/Library/Application Support/spotplay/` on macOS and `$XDG_CONFIG_HOME/spotplay/` (default `~/.config/spotplay/`) on Linux. Don't share or commit these files. To revoke the web session login, sign out of open.spotify.com; to revoke OAuth, remove the app from your [Spotify account settings](https://www.spotify.com/account/apps/).
 
 ## Usage
 
