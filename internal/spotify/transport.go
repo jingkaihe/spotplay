@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 
@@ -15,7 +16,7 @@ import (
 // reads may wait for the cooldown and retry once; writes are never retried.
 func Execute(ctx context.Context, r commands.Request, transport string, wait bool, notices io.Writer) ([]byte, error) {
 	return withRateLimit(ctx, r, wait, notices, func(ctx context.Context, r commands.Request) ([]byte, error) {
-		return spotifyCommand(ctx, r, transport)
+		return spotifyCommand(ctx, r, transport, notices)
 	})
 }
 
@@ -24,7 +25,7 @@ func Execute(ctx context.Context, r commands.Request, transport string, wait boo
 // Catalog operations don't exist in the Connect device-control protocol.
 // sp_dc tokens come from the web player and are rejected by api.spotify.com/v1,
 // so catalog commands use the pathfinder gateway the web player itself uses.
-func spotifyCommand(ctx context.Context, r commands.Request, transport string) ([]byte, error) {
+func spotifyCommand(ctx context.Context, r commands.Request, transport string, notices io.Writer) ([]byte, error) {
 	if transport != "auto" && transport != "connect" && transport != "web" {
 		return nil, errors.New("--transport must be auto, connect, or web")
 	}
@@ -36,22 +37,24 @@ func spotifyCommand(ctx context.Context, r commands.Request, transport string) (
 	if err != nil {
 		return nil, err
 	}
-	if transport == "connect" {
+	if transport == "connect" || (spdc && player) {
 		credentials := connectAuth{
 			AccessToken: token,
 			ClientToken: os.Getenv("SPOTPLAY_CONNECT_CLIENT_TOKEN"),
 		}
-		return connectPlayer(ctx, credentials, r)
+		data, err := connectPlayer(ctx, credentials, r)
+		// Track details come from the catalog, which only sp_dc tokens can read.
+		if err != nil || !spdc || !playerReadsTracks(r) {
+			return data, err
+		}
+		return decoratePlayerTracks(ctx, newPFClient(token), data, notices)
 	}
 	if spdc {
-		if player {
-			credentials := connectAuth{
-				AccessToken: token,
-				ClientToken: os.Getenv("SPOTPLAY_CONNECT_CLIENT_TOKEN"),
-			}
-			return connectPlayer(ctx, credentials, r)
-		}
 		return callCatalog(ctx, spotifyHTTP(), token, r)
 	}
 	return callAPI(ctx, spotifyHTTP(), "https://api.spotify.com/v1", token, r)
+}
+
+func playerReadsTracks(r commands.Request) bool {
+	return r.Method == http.MethodGet && (r.Path == "/me/player" || r.Path == "/me/player/queue")
 }

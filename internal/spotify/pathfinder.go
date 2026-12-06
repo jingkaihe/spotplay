@@ -43,6 +43,7 @@ const (
 	pfRemoveFromList  = "b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a"
 	pfLibraryMutate   = "896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148"
 	pfLibraryContains = "134337999233cc6fdd6b1e6dbf94841409f04a946c5c7b744b09ba0dfe5a85ed"
+	pfDecorateTracks  = "383de00240775c39a6afe0b1055dc562b2a3930894201f9762f3fc32a74971c7"
 
 	// pfLikedSongsURI is the universal "Liked Songs" alias playlist the web
 	// player uses for saved tracks.
