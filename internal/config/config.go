@@ -28,7 +28,7 @@ const (
 	AuthModeOAuth   = "oauth"
 )
 
-// Register adds global flags before the command is parsed.
+// Register adds the shared settings flags to the root command's persistent flag set.
 func Register(flags *pflag.FlagSet) {
 	flags.String("config", "", "path to a TOML or YAML settings file")
 	flags.Bool("json", false, "print JSON instead of text")

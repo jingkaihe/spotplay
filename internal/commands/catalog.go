@@ -7,141 +7,178 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
-	"spotplay/internal/flags"
 )
 
-// CatalogHelp describes the catalog, library, and playlist commands.
-const CatalogHelp = `Catalog, library, and playlists:
-  search [--type TYPE] [--limit N] [--offset N] TERMS...
-      TYPE: track (default), album, artist, playlist, show, episode, audiobook
-  library list [--type TYPE] [--limit N] [--offset N]
-      TYPE: track (default), album, show, episode, audiobook
-  library save URI...       Save up to 40 items to your library
-  library remove URI...     Remove up to 40 items from your library
-  library contains URI...   Check up to 40 items, in input order
-  playlist list [--limit N] [--offset N]
-  playlist items [--limit N] [--offset N] PLAYLIST
-  playlist create [--public] [--description TEXT] NAME
-  playlist add PLAYLIST URI...
-  playlist remove PLAYLIST URI...
-
-  Put flags before positional arguments. Quote a playlist name containing spaces.
-  PLAYLIST accepts an ID, Spotify URI, or open.spotify.com URL. For URI arguments,
-  use typed Spotify URIs or open.spotify.com URLs. Playlist edits accept up to 100
-  tracks or episodes. New playlists are private unless --public is given.`
-
-// Catalog builds a search, library, or playlist request from command-line arguments.
-func Catalog(args []string) (Request, error) {
-	if len(args) == 0 {
-		return Request{}, fmt.Errorf("expected search, library, or playlist")
-	}
-	switch args[0] {
-	case "search":
-		return catalogSearch(args[1:])
-	case "library":
-		if len(args) < 2 {
-			return Request{}, fmt.Errorf("library: expected list, save, remove, or contains")
-		}
-		return catalogLibrary(args[1], args[2:])
-	case "playlist":
-		if len(args) < 2 {
-			return Request{}, fmt.Errorf("playlist: expected list, items, create, add, or remove")
-		}
-		return catalogPlaylist(args[1], args[2:])
-	default:
-		return Request{}, fmt.Errorf("unknown catalog command %q (expected search, library, or playlist)", args[0])
-	}
+type pageOptions struct {
+	limit, offset                 int
+	minLimit, maxLimit, maxOffset int // maxOffset is zero if the endpoint has no documented upper bound.
 }
 
-func catalogParse(f *pflag.FlagSet, args []string) error {
-	if err := f.Parse(args); err != nil {
-		return fmt.Errorf("%s: %w", f.Name(), err)
-	}
-	return nil
+func (p *pageOptions) register(f *pflag.FlagSet) {
+	f.IntVar(&p.limit, "limit", p.limit, fmt.Sprintf("number of results (%d–%d)", p.minLimit, p.maxLimit))
+	f.IntVar(&p.offset, "offset", 0, "zero-based index of first result")
 }
 
-// maxOffset is zero for endpoints without a documented upper bound.
-func catalogPage(f *pflag.FlagSet, args []string, defaultLimit, minLimit, maxLimit, maxOffset int) (url.Values, error) {
-	limit := f.Int("limit", defaultLimit, "number of results")
-	offset := f.Int("offset", 0, "zero-based index of first result")
-	if err := catalogParse(f, args); err != nil {
-		return nil, err
+func (p pageOptions) query() (url.Values, error) {
+	if p.limit < p.minLimit || p.limit > p.maxLimit {
+		return nil, fmt.Errorf("--limit must be between %d and %d", p.minLimit, p.maxLimit)
 	}
-	if *limit < minLimit || *limit > maxLimit {
-		return nil, fmt.Errorf("%s: --limit must be between %d and %d", f.Name(), minLimit, maxLimit)
+	if p.offset < 0 {
+		return nil, fmt.Errorf("--offset cannot be negative")
 	}
-	if *offset < 0 {
-		return nil, fmt.Errorf("%s: --offset cannot be negative", f.Name())
+	if p.maxOffset > 0 && p.offset > p.maxOffset {
+		return nil, fmt.Errorf("--offset cannot exceed %d", p.maxOffset)
 	}
-	if maxOffset > 0 && *offset > maxOffset {
-		return nil, fmt.Errorf("%s: --offset cannot exceed %d", f.Name(), maxOffset)
-	}
-	return url.Values{"limit": {strconv.Itoa(*limit)}, "offset": {strconv.Itoa(*offset)}}, nil
+	return url.Values{"limit": {strconv.Itoa(p.limit)}, "offset": {strconv.Itoa(p.offset)}}, nil
 }
 
-func catalogSearch(args []string) (Request, error) {
-	f := flags.New("search")
-	kind := f.String("type", "track", "result type")
-	q, err := catalogPage(f, args, 5, 0, 10, 1000)
-	if err != nil {
-		return Request{}, err
-	}
-	switch *kind {
-	case "track", "album", "artist", "playlist", "show", "episode", "audiobook":
-	default:
-		return Request{}, fmt.Errorf("search: invalid --type %q (choose track, album, artist, playlist, show, episode, or audiobook)", *kind)
-	}
-	terms := strings.TrimSpace(strings.Join(f.Args(), " "))
-	if terms == "" {
-		return Request{}, fmt.Errorf("search: expected one or more search terms")
-	}
-	q.Set("q", terms)
-	q.Set("type", *kind)
-	return Request{Method: http.MethodGet, Path: "/search", Query: q, View: "search:" + *kind + "s"}, nil
-}
-
-func catalogLibrary(sub string, args []string) (Request, error) {
-	f := flags.New("library " + sub)
-	switch sub {
-	case "list":
-		kind := f.String("type", "track", "saved item type")
-		q, err := catalogPage(f, args, 20, 1, 50, 0)
+func newSearchCommand(run requestRunner) *cobra.Command {
+	const kinds = "track, album, artist, playlist, show, episode, or audiobook"
+	var kind string
+	page := pageOptions{limit: 5, maxLimit: 10, maxOffset: 1000}
+	cmd := requestCommand("search TERMS...", "Search Spotify's catalog", nil, run, func(args []string) (Request, error) {
+		q, err := page.query()
 		if err != nil {
 			return Request{}, err
 		}
-		if f.NArg() != 0 {
-			return Request{}, fmt.Errorf("library list: unexpected argument %q", f.Arg(0))
-		}
-		switch *kind {
-		case "track", "album", "show", "episode", "audiobook":
+		switch kind {
+		case "track", "album", "artist", "playlist", "show", "episode", "audiobook":
 		default:
-			return Request{}, fmt.Errorf("library list: invalid --type %q (choose track, album, show, episode, or audiobook)", *kind)
+			return Request{}, fmt.Errorf("invalid --type %q (choose %s)", kind, kinds)
 		}
-		return Request{Method: http.MethodGet, Path: "/me/" + *kind + "s", Query: q, View: "page"}, nil
-	case "save", "remove", "contains":
-		if err := catalogParse(f, args); err != nil {
+		terms := strings.TrimSpace(strings.Join(args, " "))
+		if terms == "" {
+			return Request{}, fmt.Errorf("expected one or more search terms")
+		}
+		q.Set("q", terms)
+		q.Set("type", kind)
+		return Request{Method: http.MethodGet, Path: "/search", Query: q, View: "search:" + kind + "s"}, nil
+	})
+	cmd.Flags().StringVar(&kind, "type", "track", "result type: "+kinds)
+	page.register(cmd.Flags())
+	return cmd
+}
+
+func newLibraryCommand(run requestRunner) *cobra.Command {
+	cmd := commandGroup("library", "List and manage saved items")
+	const kinds = "track, album, show, episode, or audiobook"
+	var kind string
+	page := pageOptions{limit: 20, minLimit: 1, maxLimit: 50}
+	list := requestCommand("list", "List saved items", cobra.NoArgs, run, func([]string) (Request, error) {
+		q, err := page.query()
+		if err != nil {
 			return Request{}, err
 		}
+		switch kind {
+		case "track", "album", "show", "episode", "audiobook":
+		default:
+			return Request{}, fmt.Errorf("invalid --type %q (choose %s)", kind, kinds)
+		}
+		return Request{Method: http.MethodGet, Path: "/me/" + kind + "s", Query: q, View: "page"}, nil
+	})
+	list.Flags().StringVar(&kind, "type", "track", "saved item type: "+kinds)
+	page.register(list.Flags())
+	cmd.AddCommand(list,
+		libraryItemsCommand("save", "Save up to 40 items", http.MethodPut, run),
+		libraryItemsCommand("remove", "Remove up to 40 saved items", http.MethodDelete, run),
+		libraryItemsCommand("contains", "Check up to 40 items in input order", http.MethodGet, run),
+	)
+	return cmd
+}
+
+func libraryItemsCommand(name, short, method string, run requestRunner) *cobra.Command {
+	return requestCommand(name+" URI...", short, nil, run, func(args []string) (Request, error) {
 		allowed := []string{"track", "album", "episode", "show", "audiobook", "user", "playlist"}
-		r := Request{Method: http.MethodPut, Path: "/me/library", View: "mutation"}
-		switch sub {
-		case "remove":
-			r.Method = http.MethodDelete
-		case "contains":
-			r = Request{Method: http.MethodGet, Path: "/me/library/contains", View: "contains"}
+		r := Request{Method: method, Path: "/me/library", View: "mutation"}
+		if method == http.MethodGet {
+			r.Path, r.View = "/me/library/contains", "contains"
 			// Spotify lists artists for contains, but not for save or remove.
 			allowed = append(allowed, "artist")
 		}
-		uris, err := catalogURIs(f.Args(), 40, allowed...)
+		uris, err := catalogURIs(args, 40, allowed...)
 		if err != nil {
-			return Request{}, fmt.Errorf("%s: %w", f.Name(), err)
+			return Request{}, err
 		}
 		r.Query = url.Values{"uris": {strings.Join(uris, ",")}}
 		return r, nil
-	default:
-		return Request{}, fmt.Errorf("unknown library command %q (expected list, save, remove, or contains)", sub)
-	}
+	})
+}
+
+func newPlaylistCommand(run requestRunner) *cobra.Command {
+	cmd := commandGroup("playlist", "List, create, and edit playlists")
+	cmd.Long = "List, create, and edit playlists. PLAYLIST accepts an ID, Spotify URI, or open.spotify.com URL."
+	playlists := pageOptions{limit: 20, minLimit: 1, maxLimit: 50, maxOffset: 100000}
+	entries := pageOptions{limit: 20, minLimit: 1, maxLimit: 50}
+	list := requestCommand("list", "List your playlists", cobra.NoArgs, run, func([]string) (Request, error) {
+		q, err := playlists.query()
+		return Request{Method: http.MethodGet, Path: "/me/playlists", Query: q, View: "page"}, err
+	})
+	playlists.register(list.Flags())
+	items := requestCommand("items PLAYLIST", "List tracks and episodes in a playlist", cobra.ExactArgs(1), run, func(args []string) (Request, error) {
+		q, err := entries.query()
+		if err != nil {
+			return Request{}, err
+		}
+		path, err := catalogPlaylistPath(args[0])
+		if err != nil {
+			return Request{}, err
+		}
+		q.Set("additional_types", "track,episode")
+		return Request{Method: http.MethodGet, Path: path, Query: q, View: "page"}, nil
+	})
+	entries.register(items.Flags())
+	cmd.AddCommand(list, items, newPlaylistCreateCommand(run),
+		playlistEditCommand("add", "Add up to 100 tracks or episodes", http.MethodPost, run),
+		playlistEditCommand("remove", "Remove up to 100 tracks or episodes", http.MethodDelete, run),
+	)
+	return cmd
+}
+
+func newPlaylistCreateCommand(run requestRunner) *cobra.Command {
+	var public bool
+	var description string
+	cmd := requestCommand("create NAME", "Create a playlist (private by default)", nil, run, func(args []string) (Request, error) {
+		if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+			return Request{}, fmt.Errorf("expected one nonempty name (quote names containing spaces)")
+		}
+		body := map[string]any{"name": args[0], "public": public}
+		if description != "" {
+			body["description"] = description
+		}
+		return Request{Method: http.MethodPost, Path: "/me/playlists", Body: body, View: "object"}, nil
+	})
+	cmd.Flags().BoolVar(&public, "public", false, "create a public playlist")
+	cmd.Flags().StringVar(&description, "description", "", "playlist description")
+	return cmd
+}
+
+func playlistEditCommand(name, short, method string, run requestRunner) *cobra.Command {
+	return requestCommand(name+" PLAYLIST URI...", short, nil, run, func(args []string) (Request, error) {
+		if len(args) < 2 {
+			return Request{}, fmt.Errorf("expected PLAYLIST followed by track or episode URIs")
+		}
+		path, err := catalogPlaylistPath(args[0])
+		if err != nil {
+			return Request{}, err
+		}
+		uris, err := catalogURIs(args[1:], 100, "track", "episode")
+		if err != nil {
+			return Request{}, err
+		}
+		r := Request{Method: method, Path: path, View: "mutation"}
+		if method == http.MethodPost {
+			r.Body = map[string]any{"uris": uris}
+		} else {
+			items := make([]map[string]string, len(uris))
+			for i, uri := range uris {
+				items[i] = map[string]string{"uri": uri}
+			}
+			r.Body = map[string]any{"items": items}
+		}
+		return r, nil
+	})
 }
 
 func catalogURIs(raw []string, max int, allowed ...string) ([]string, error) {
@@ -165,72 +202,4 @@ func catalogPlaylistPath(raw string) (string, error) {
 		return "", fmt.Errorf("expected a playlist ID, URI, or URL: %w", err)
 	}
 	return "/playlists/" + url.PathEscape(strings.TrimPrefix(uri, "spotify:playlist:")) + "/items", nil
-}
-
-func catalogPlaylist(sub string, args []string) (Request, error) {
-	f := flags.New("playlist " + sub)
-	switch sub {
-	case "list":
-		q, err := catalogPage(f, args, 20, 1, 50, 100000)
-		if err != nil {
-			return Request{}, err
-		}
-		if f.NArg() != 0 {
-			return Request{}, fmt.Errorf("playlist list: unexpected argument %q", f.Arg(0))
-		}
-		return Request{Method: http.MethodGet, Path: "/me/playlists", Query: q, View: "page"}, nil
-	case "items":
-		q, err := catalogPage(f, args, 20, 1, 50, 0)
-		if err != nil {
-			return Request{}, err
-		}
-		if f.NArg() != 1 {
-			return Request{}, fmt.Errorf("playlist items: expected one playlist after any flags")
-		}
-		path, err := catalogPlaylistPath(f.Arg(0))
-		if err != nil {
-			return Request{}, err
-		}
-		q.Set("additional_types", "track,episode")
-		return Request{Method: http.MethodGet, Path: path, Query: q, View: "page"}, nil
-	case "create":
-		public := f.Bool("public", false, "create a public playlist")
-		description := f.String("description", "", "playlist description")
-		if err := catalogParse(f, args); err != nil {
-			return Request{}, err
-		}
-		if f.NArg() != 1 || strings.TrimSpace(f.Arg(0)) == "" {
-			return Request{}, fmt.Errorf("playlist create: expected one nonempty name after any flags (quote names containing spaces)")
-		}
-		body := map[string]any{"name": f.Arg(0), "public": *public}
-		if *description != "" {
-			body["description"] = *description
-		}
-		return Request{Method: http.MethodPost, Path: "/me/playlists", Body: body, View: "object"}, nil
-	case "add", "remove":
-		if err := catalogParse(f, args); err != nil {
-			return Request{}, err
-		}
-		if f.NArg() < 2 {
-			return Request{}, fmt.Errorf("%s: expected PLAYLIST followed by track or episode URIs", f.Name())
-		}
-		path, err := catalogPlaylistPath(f.Arg(0))
-		if err != nil {
-			return Request{}, err
-		}
-		uris, err := catalogURIs(f.Args()[1:], 100, "track", "episode")
-		if err != nil {
-			return Request{}, fmt.Errorf("%s: %w", f.Name(), err)
-		}
-		if sub == "add" {
-			return Request{Method: http.MethodPost, Path: path, Body: map[string]any{"uris": uris}, View: "mutation"}, nil
-		}
-		items := make([]map[string]string, len(uris))
-		for i, uri := range uris {
-			items[i] = map[string]string{"uri": uri}
-		}
-		return Request{Method: http.MethodDelete, Path: path, Body: map[string]any{"items": items}, View: "mutation"}, nil
-	default:
-		return Request{}, fmt.Errorf("unknown playlist command %q (expected list, items, create, add, or remove)", sub)
-	}
 }

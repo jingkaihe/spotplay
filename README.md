@@ -71,7 +71,7 @@ spotplay playlist add PLAYLIST_ID spotify:track:3n3Ppam7vgaVa1iaRUc9Lp
 spotplay --json playlist list
 ```
 
-Run `spotplay help` for every command, or `spotplay help playlist` for one group. Global flags go before the command, and command flags go before positional arguments.
+Run `spotplay help` to list commands, or `spotplay help playlist items` for a specific command. Global flags work before or after the command, and command flags can appear before or after positional arguments. Use `--` before arguments that start with a dash. Run `spotplay completion --help` for shell completion setup.
 
 If Spotify rate-limits you (HTTP 429), spotplay remembers the cooldown across runs; `spotplay auth status` shows it. Add `--wait` to wait out the cooldown and retry a read once. Changes such as play, pause, or playlist edits are never retried.
 
@@ -92,6 +92,8 @@ Settings are resolved in the order **flag > environment variable > settings file
 `--transport auto` picks the right Spotify backend for your login. With OAuth, `--transport connect` sends playback commands through Spotify Connect, as the web session login always does.
 
 ## Development
+
+The CLI uses Cobra for commands, flags, help, and completion, and Viper for settings resolution.
 
 Use [mise](https://mise.jdx.dev/) to install the pinned toolchain, then run the checks:
 

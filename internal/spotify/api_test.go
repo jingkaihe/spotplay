@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"spotplay/internal/commands"
+	"spotplay/internal/testutil"
 )
 
 func TestSearchToQueue(t *testing.T) {
@@ -55,7 +56,7 @@ func TestSearchToQueue(t *testing.T) {
 		}
 		return b
 	}
-	r, err := commands.Catalog([]string{"search", "A & B"})
+	r, err := testutil.BuildRequest([]string{"search", "A & B"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +69,7 @@ func TestSearchToQueue(t *testing.T) {
 		t.Fatalf("search output: %q", out.String())
 	}
 	for _, args := range [][]string{{"queue", "add", fields[2]}, {"play", fields[2]}} {
-		r, err := commands.Player(args)
+		r, err := testutil.BuildRequest(args)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +88,7 @@ func TestWriteIgnoresOpaqueSuccessBody(t *testing.T) {
 	ctx := context.Background()
 	const uri = "spotify:track:3n3Ppam7vgaVa1iaRUc9Lp"
 	for _, args := range [][]string{{"queue", "add", uri}, {"next"}} {
-		r, err := commands.Player(args)
+		r, err := testutil.BuildRequest(args)
 		if err != nil {
 			t.Fatal(err)
 		}

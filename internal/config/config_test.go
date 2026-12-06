@@ -6,13 +6,14 @@ import (
 	"path/filepath"
 	"testing"
 
-	"spotplay/internal/flags"
+	"github.com/spf13/pflag"
+
 	"spotplay/internal/testutil"
 )
 
 func loadArgs(t *testing.T, args ...string) (Settings, error) {
 	t.Helper()
-	fs := flags.New("spotplay")
+	fs := pflag.NewFlagSet("spotplay", pflag.ContinueOnError)
 	Register(fs)
 	if err := fs.Parse(args); err != nil {
 		t.Fatal(err)

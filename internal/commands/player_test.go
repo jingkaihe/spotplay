@@ -1,9 +1,11 @@
-package commands
+package commands_test
 
 import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"spotplay/internal/testutil"
 )
 
 func TestPlayerRequest(t *testing.T) {
@@ -24,7 +26,7 @@ func TestPlayerRequest(t *testing.T) {
 		{"pause --device stereo", "PUT", "/me/player/pause", "mutation", "device_id=stereo", ""},
 		{"next --device stereo", "POST", "/me/player/next", "mutation", "device_id=stereo", ""},
 		{"previous --device stereo", "POST", "/me/player/previous", "mutation", "device_id=stereo", ""},
-		{"volume --device stereo 0", "PUT", "/me/player/volume", "mutation", "device_id=stereo&volume_percent=0", ""},
+		{"volume 0 --device stereo", "PUT", "/me/player/volume", "mutation", "device_id=stereo&volume_percent=0", ""},
 		{"volume 100", "PUT", "/me/player/volume", "mutation", "volume_percent=100", ""},
 		{"seek --device stereo 12000", "PUT", "/me/player/seek", "mutation", "device_id=stereo&position_ms=12000", ""},
 		{"seek 0", "PUT", "/me/player/seek", "mutation", "position_ms=0", ""},
@@ -41,7 +43,7 @@ func TestPlayerRequest(t *testing.T) {
 		{"queue add --device stereo https://open.spotify.com/episode/" + id, "POST", "/me/player/queue", "mutation", "device_id=stereo&uri=spotify%3Aepisode%3A" + id, ""},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
-			r, err := Player(strings.Fields(tc.command))
+			r, err := testutil.BuildRequest(strings.Fields(tc.command))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,20 +73,19 @@ func TestPlayerRequestErrors(t *testing.T) {
 		args []string
 		hint string
 	}{
-		{nil, "command"},
+		{nil, "action"},
 		{[]string{"stop"}, "unknown"},
-		{[]string{"status", "--device", "id"}, "usage: status"},
-		{[]string{"devices", "--device", "id"}, "usage: devices"},
-		{[]string{"transfer", "--device", "id"}, "DEVICE_ID"},
-		{[]string{"transfer"}, "DEVICE_ID"},
+		{[]string{"status", "--device", "id"}, "unknown flag: --device"},
+		{[]string{"devices", "--device", "id"}, "unknown flag: --device"},
+		{[]string{"transfer", "--device", "id"}, "unknown flag: --device"},
+		{[]string{"transfer"}, "accepts 1 arg"},
 		{[]string{"transfer", "  "}, "device ID"},
-		{[]string{"transfer", "one", "two"}, "DEVICE_ID"},
-		{[]string{"play", "--device"}, "--device ID"},
+		{[]string{"transfer", "one", "two"}, "accepts 1 arg"},
+		{[]string{"play", "--device"}, "flag needs an argument: --device"},
 		{[]string{"play", "--device="}, "empty device ID"},
 		{[]string{"play", "spotify:show:4uLU6hMCjMI75M1A2tKUQC"}, "play:"},
-		{[]string{"play", "a", "b"}, "[URI]"},
-		{[]string{"next", "extra"}, "usage: next"},
-		{[]string{"volume", "50", "--device", "stereo"}, "usage: volume"},
+		{[]string{"play", "a", "b"}, "accepts at most 1 arg"},
+		{[]string{"next", "extra"}, "unknown command"},
 		{[]string{"volume", "--", "-1"}, "0 to 100"},
 		{[]string{"volume", "101"}, "0 to 100"},
 		{[]string{"volume", "0.5"}, "integer"},
@@ -92,13 +93,13 @@ func TestPlayerRequestErrors(t *testing.T) {
 		{[]string{"seek", "15s"}, "POSITION_MS"},
 		{[]string{"repeat", "all"}, "context"},
 		{[]string{"shuffle", "random"}, "on or off"},
-		{[]string{"queue", "clear"}, "queue add"},
-		{[]string{"queue", "list", "--device", "id"}, "usage: queue list"},
-		{[]string{"queue", "add"}, "URI"},
+		{[]string{"queue", "clear"}, "unknown command"},
+		{[]string{"queue", "list", "--device", "id"}, "unknown flag: --device"},
+		{[]string{"queue", "add"}, "accepts 1 arg"},
 		{[]string{"queue", "add", "spotify:album:4uLU6hMCjMI75M1A2tKUQC"}, "queue add:"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			if _, err := Player(tc.args); err == nil || !strings.Contains(err.Error(), tc.hint) {
+			if _, err := testutil.BuildRequest(tc.args); err == nil || !strings.Contains(err.Error(), tc.hint) {
 				t.Errorf("error = %v; want a hint containing %q", err, tc.hint)
 			}
 		})

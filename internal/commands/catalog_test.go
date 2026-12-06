@@ -1,15 +1,14 @@
-package commands
+package commands_test
 
 import (
 	"encoding/json"
-	"errors"
 	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/spf13/pflag"
+	"spotplay/internal/testutil"
 )
 
 const (
@@ -38,14 +37,14 @@ func TestCatalogRequest(t *testing.T) {
 		{[]string{"library", "remove", catalogAlbum}, "DELETE", "/me/library", "mutation", url.Values{"uris": {catalogAlbum}}, ""},
 		{[]string{"library", "contains", catalogAlbum, "spotify:artist:" + catalogID, catalogAlbum}, "GET", "/me/library/contains", "contains", url.Values{"uris": {catalogAlbum + ",spotify:artist:" + catalogID + "," + catalogAlbum}}, ""},
 		{[]string{"playlist", "list", "--offset=100000", "--limit=1"}, "GET", "/me/playlists", "page", url.Values{"limit": {"1"}, "offset": {"100000"}}, ""},
-		{[]string{"playlist", "items", "--limit=50", "--offset=1", catalogPlaylistID}, "GET", items, "page", url.Values{"additional_types": {"track,episode"}, "limit": {"50"}, "offset": {"1"}}, ""},
+		{[]string{"playlist", "items", "--limit=50", catalogPlaylistID, "--offset=1"}, "GET", items, "page", url.Values{"additional_types": {"track,episode"}, "limit": {"50"}, "offset": {"1"}}, ""},
 		{[]string{"playlist", "create", "After Hours"}, "POST", "/me/playlists", "object", nil, `{"public":false,"name":"After Hours"}`},
 		{[]string{"playlist", "create", "--description", "Sets from 2026", "--public", "After Hours"}, "POST", "/me/playlists", "object", nil, `{"name":"After Hours","public":true,"description":"Sets from 2026"}`},
 		{[]string{"playlist", "add", share + "playlist/" + catalogPlaylistID + "?si=x", catalogTrack, share + "episode/" + catalogID, catalogTrack}, "POST", items, "mutation", nil, `{"uris":["` + catalogTrack + `","` + catalogEpisode + `","` + catalogTrack + `"]}`},
 		{[]string{"playlist", "remove", "spotify:playlist:" + catalogPlaylistID, catalogEpisode, catalogTrack}, "DELETE", items, "mutation", nil, `{"items":[{"uri":"` + catalogEpisode + `"},{"uri":"` + catalogTrack + `"}]}`},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			r, err := Catalog(tc.args)
+			r, err := testutil.BuildRequest(tc.args)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +81,7 @@ func TestCatalogRequest(t *testing.T) {
 func TestCatalogTypes(t *testing.T) {
 	for _, kind := range []string{"track", "album", "artist", "playlist", "show", "episode", "audiobook"} {
 		t.Run("search/"+kind, func(t *testing.T) {
-			r, err := Catalog([]string{"search", "--type", kind, "test"})
+			r, err := testutil.BuildRequest([]string{"search", "--type", kind, "test"})
 			if err != nil || r.View != "search:"+kind+"s" || r.Query.Get("type") != kind {
 				t.Fatalf("got %+v, %v", r, err)
 			}
@@ -90,7 +89,7 @@ func TestCatalogTypes(t *testing.T) {
 	}
 	for _, kind := range []string{"track", "album", "show", "episode", "audiobook"} {
 		t.Run("library/list/"+kind, func(t *testing.T) {
-			r, err := Catalog([]string{"library", "list", "--type", kind})
+			r, err := testutil.BuildRequest([]string{"library", "list", "--type", kind})
 			if err != nil || r.Path != "/me/"+kind+"s" {
 				t.Fatalf("got %+v, %v", r, err)
 			}
@@ -100,32 +99,31 @@ func TestCatalogTypes(t *testing.T) {
 
 func TestCatalogRequestErrors(t *testing.T) {
 	for _, tc := range []struct{ command, hint string }{
-		{"", "expected"}, {"unknown", "unknown"}, {"library", "list"}, {"library get", "unknown"},
-		{"playlist", "list"}, {"playlist get", "unknown"},
+		{"", "expected"}, {"unknown", "unknown"}, {"library get", "unknown"}, {"playlist get", "unknown"},
 		{"search", "terms"}, {"search --type track,album x", "--type"}, {"search --flag x", "flag"},
 		{"search --limit x term", "limit"}, {"search --limit -1 term", "limit"}, {"search --limit 11 term", "limit"},
 		{"search --offset=-1 x", "offset"}, {"search --offset 1001 x", "offset"},
-		{"library list item", "unexpected"}, {"library list --type artist", "--type"},
+		{"library list item", "unknown command"}, {"library list --type artist", "--type"},
 		{"library list --limit=0", "limit"}, {"library list --limit=51", "limit"},
 		{"library save", "URI"}, {"library contains " + catalogID, "item 1"},
 		{"library remove " + catalogTrack + " spotify:artist:" + catalogID, "item 2"},
 		{"library save --type track " + catalogTrack, "flag"},
-		{"playlist list extra", "unexpected"}, {"playlist list --offset=100001", "offset"},
-		{"playlist items", "playlist"}, {"playlist items " + catalogPlaylistID + " --limit 3", "flags"},
+		{"playlist list extra", "unknown command"}, {"playlist list --offset=100001", "offset"},
+		{"playlist items", "accepts 1 arg"},
 		{"playlist items " + catalogTrack, "playlist"}, {"playlist create", "name"},
 		{"playlist create two words", "quote"}, {"playlist create --public=maybe name", "public"},
 		{"playlist add " + catalogPlaylistID, "URI"}, {"playlist add " + catalogPlaylistID + " " + catalogAlbum, "item 1"},
 		{"playlist remove " + catalogPlaylistID + " " + catalogID, "item 1"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
-			r, err := Catalog(strings.Fields(tc.command))
+			r, err := testutil.BuildRequest(strings.Fields(tc.command))
 			if err == nil || !strings.Contains(err.Error(), tc.hint) {
 				t.Fatalf("got %+v, %v; want error mentioning %q", r, err, tc.hint)
 			}
 		})
 	}
 	for _, args := range [][]string{{"search", "  "}, {"playlist", "create", "  "}} {
-		if _, err := Catalog(args); err == nil {
+		if _, err := testutil.BuildRequest(args); err == nil {
 			t.Errorf("expected error for %q", args)
 		}
 	}
@@ -141,24 +139,11 @@ func TestCatalogBatchLimits(t *testing.T) {
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			args := append(strings.Fields(tc.command), slices.Repeat([]string{catalogTrack}, tc.max)...)
-			if _, err := Catalog(args); err != nil {
+			if _, err := testutil.BuildRequest(args); err != nil {
 				t.Fatalf("exactly %d items: %v", tc.max, err)
 			}
-			if _, err := Catalog(append(args, catalogTrack)); err == nil {
+			if _, err := testutil.BuildRequest(append(args, catalogTrack)); err == nil {
 				t.Fatalf("accepted %d items", tc.max+1)
-			}
-		})
-	}
-}
-
-func TestCatalogHelpFlag(t *testing.T) {
-	for _, cmd := range []string{"search", "library list", "library save", "library remove", "library contains", "playlist list", "playlist items", "playlist create", "playlist add", "playlist remove"} {
-		t.Run(cmd, func(t *testing.T) {
-			if _, err := Catalog(append(strings.Fields(cmd), "--help")); !errors.Is(err, pflag.ErrHelp) {
-				t.Fatalf("got %v, want pflag.ErrHelp", err)
-			}
-			if !strings.Contains(CatalogHelp, cmd+" ") {
-				t.Errorf("no usage for %q", cmd)
 			}
 		})
 	}

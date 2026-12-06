@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"spotplay/internal/commands"
 	"spotplay/internal/testutil"
 )
 
@@ -103,7 +102,7 @@ func TestExecuteRequiresStoredOAuth(t *testing.T) {
 func TestConnectRejectsCatalogBeforeAuthentication(t *testing.T) {
 	testutil.Home(t)
 	testutil.NoHTTP(t)
-	r, err := commands.Catalog([]string{"library", "list"})
+	r, err := testutil.BuildRequest([]string{"library", "list"})
 	if err != nil {
 		t.Fatal(err)
 	}

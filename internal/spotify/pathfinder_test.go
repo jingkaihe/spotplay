@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"spotplay/internal/commands"
+	"spotplay/internal/testutil"
 )
 
 const (
@@ -68,7 +68,7 @@ func TestCatalogSearchTracks(t *testing.T) {
 			}}},
 		))
 	})
-	r, err := commands.Catalog([]string{"search", "--limit", "3", "one more time"})
+	r, err := testutil.BuildRequest([]string{"search", "--limit", "3", "one more time"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestCatalogLibraryAndContains(t *testing.T) {
 		t.Errorf("unexpected operation %v", body["operationName"])
 	})
 	ctx := context.Background()
-	r, err := commands.Catalog([]string{"playlist", "list", "--limit", "5"})
+	r, err := testutil.BuildRequest([]string{"playlist", "list", "--limit", "5"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestCatalogLibraryAndContains(t *testing.T) {
 		t.Fatalf("playlist page: %s", data)
 	}
 
-	r, err = commands.Catalog([]string{"library", "list", "--limit", "5"})
+	r, err = testutil.BuildRequest([]string{"library", "list", "--limit", "5"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestCatalogLibraryAndContains(t *testing.T) {
 		t.Fatalf("library page: %s", data)
 	}
 
-	r, err = commands.Catalog([]string{"library", "contains", fixtureTrackURI, fixtureAlbumURI})
+	r, err = testutil.BuildRequest([]string{"library", "contains", fixtureTrackURI, fixtureAlbumURI})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,14 +197,14 @@ func TestCatalogPlaylistWriteCycle(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	r, err := commands.Catalog([]string{"playlist", "add", fixturePlaylist, fixtureTrackURI})
+	r, err := testutil.BuildRequest([]string{"playlist", "add", fixturePlaylist, fixtureTrackURI})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := callCatalog(ctx, client, "fixture-token", r); err != nil {
 		t.Fatal(err)
 	}
-	r, err = commands.Catalog([]string{"playlist", "remove", fixturePlaylist, fixtureTrackURI})
+	r, err = testutil.BuildRequest([]string{"playlist", "remove", fixturePlaylist, fixtureTrackURI})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestCatalogPlaylistWriteCycle(t *testing.T) {
 		t.Fatalf("add=%v remove=%v", added, removed)
 	}
 
-	r, err = commands.Catalog([]string{"playlist", "create", "Fresh"})
+	r, err = testutil.BuildRequest([]string{"playlist", "create", "Fresh"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestCatalogSearchError(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 		io.WriteString(w, "{\"errors\":[{\"message\":\"Unknown operation\"}]}")
 	})
-	r, err := commands.Catalog([]string{"search", "x"})
+	r, err := testutil.BuildRequest([]string{"search", "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestCatalogSearchQueryEncoding(t *testing.T) {
 		}
 		writeJSON(t, w, pfTracksPage())
 	})
-	r, err := commands.Catalog([]string{"search", "A", "&", "B"})
+	r, err := testutil.BuildRequest([]string{"search", "A", "&", "B"})
 	if err != nil {
 		t.Fatal(err)
 	}

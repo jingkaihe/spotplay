@@ -11,7 +11,7 @@ description: Control Spotify with the spotplay CLI. Use when users want to searc
 
 1. Start with `spotplay --json auth status` (offline). If `configured` is false, ask the user to run `spotplay auth` in their own terminal; it is interactive and needs a browser. Never read `oauth.json` or print tokens.
 2. Use `--json` for reads; it prints the raw Spotify Web API response. Take URIs and device IDs from output; never invent them.
-3. Global flags go before the command; command flags go before positional arguments.
+3. Global flags can go before or after the command; use `--` before positional arguments that start with a dash.
 4. Playback, queue, library and playlist edits are side effects. Act only when the user asked for that exact change. Never retry a failed write, and run `auth logout` only on request.
 5. On HTTP 429, honour the cooldown in `auth status`. `--wait` retries a rate-limited read once.
 

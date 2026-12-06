@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"spotplay/internal/commands"
+	"spotplay/internal/testutil"
 )
 
 func playerFixture(t *testing.T) objectMap {
@@ -88,7 +89,7 @@ func playerFixture(t *testing.T) objectMap {
 
 func playerFixtureRequest(t *testing.T, cli string) commands.Request {
 	t.Helper()
-	r, err := commands.Player(strings.Fields(cli))
+	r, err := testutil.BuildRequest(strings.Fields(cli))
 	if err != nil {
 		t.Fatal(err)
 	}

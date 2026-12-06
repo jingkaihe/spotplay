@@ -10,14 +10,12 @@ import (
 	"testing"
 
 	"spotplay/internal/config"
-	"spotplay/internal/flags"
 	"spotplay/internal/testutil"
 )
 
 func onboardingSettings(t *testing.T, args ...string) config.Settings {
 	t.Helper()
-	fs := flags.New("spotplay")
-	config.Register(fs)
+	fs := newRootCommand(Streams{Out: io.Discard, Err: io.Discard}).PersistentFlags()
 	if err := fs.Parse(args); err != nil {
 		t.Fatal(err)
 	}
