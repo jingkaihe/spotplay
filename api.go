@@ -1,0 +1,107 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+	"unicode"
+)
+
+func spotifyHTTP() *http.Client {
+	return &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// Never retry a write: Spotify may have accepted it even if the reply was lost.
+func callAPI(ctx context.Context, client *http.Client, base, token string, r request) ([]byte, error) {
+	uri := base + r.Path
+	if len(r.Query) > 0 {
+		uri += "?" + r.Query.Encode()
+	}
+	var body io.Reader
+	if r.Body != nil {
+		b, err := json.Marshal(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, r.Method, uri, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("Spotify request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var payload struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&payload)
+		msg := strings.TrimSpace(oneLine(payload.Error.Message))
+		if len(msg) > 400 {
+			msg = msg[:400]
+		}
+		if msg == "" {
+			msg = http.StatusText(resp.StatusCode)
+		}
+		hint := ""
+		switch resp.StatusCode {
+		case 401:
+			hint = "check your credential or sign in again"
+		case 403:
+			hint = "check account permissions and token scopes; if using a web cookie try 'spotplay auth login'"
+			if strings.HasPrefix(r.Path, "/me/player") {
+				hint += "; playback control requires Premium"
+			}
+		case 404:
+			if strings.HasPrefix(r.Path, "/me/player") {
+				hint = "open Spotify on a device, then run 'spotplay devices'"
+			}
+		case 429:
+			hint = "try again later"
+			if v := resp.Header.Get("Retry-After"); v != "" {
+				hint = "retry after " + oneLine(v) + " seconds"
+			}
+		}
+		if hint != "" {
+			msg += "; " + hint
+		}
+		return nil, fmt.Errorf("Spotify HTTP %d: %s", resp.StatusCode, strings.ReplaceAll(msg, token, "[redacted]"))
+	}
+	const maxBody = 8 << 20
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxBody {
+		return nil, errors.New("Spotify response too large; request a smaller page")
+	}
+	b = bytes.TrimSpace(b)
+	if len(b) != 0 && !json.Valid(b) {
+		return nil, errors.New("Spotify returned an invalid JSON response")
+	}
+	return b, nil
+}

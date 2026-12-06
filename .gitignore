@@ -1,0 +1,9 @@
+/spotplay
+/bin/
+/.env
+/.env.*
+/sp_dc
+/oauth.json
+/session.json
+*.test
+coverage.out
