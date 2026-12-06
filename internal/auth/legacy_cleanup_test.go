@@ -2,7 +2,6 @@ package auth
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,72 +9,58 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"spotplay/internal/testutil"
 )
 
 func profileTestDir(t *testing.T) string {
 	t.Helper()
 	base, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return filepath.Join(base, "spotplay")
 }
 
 func profileTestCacheDir(t *testing.T) string {
 	t.Helper()
 	base, err := os.UserCacheDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return filepath.Join(base, "spotplay")
 }
 
 func profileTestMissing(t *testing.T, path string) {
 	t.Helper()
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s: expected not to exist, got %v", path, err)
-	}
+	_, err := os.Lstat(path)
+	require.ErrorIs(t, err, os.ErrNotExist, "%s should not exist", path)
 }
 
 func profileTestFile(t *testing.T, path string, data []byte) {
 	t.Helper()
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, data, 0600))
 }
 
 func profileTestMkdir(t *testing.T, path string) {
 	t.Helper()
-	if err := os.MkdirAll(path, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(path, 0700))
 }
 
 func profileTestSymlink(t *testing.T, target, path string) {
 	t.Helper()
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Symlink(target, path))
 }
 
 func profileTestKept(t *testing.T, path string) {
 	t.Helper()
 	data, err := os.ReadFile(path)
-	if err != nil || string(data) != "keep" {
-		t.Fatalf("unrelated file %s changed or missing: %v", path, err)
-	}
+	require.NoError(t, err, "unrelated file %s missing", path)
+	require.Equal(t, "keep", string(data), "unrelated file %s changed", path)
 }
 
 func TestLogoutEmptyHome(t *testing.T) {
 	testutil.Home(t)
 	var out bytes.Buffer
-	if err := Logout(&out); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "Signed out locally") {
-		t.Fatal("no logout confirmation")
-	}
+	require.NoError(t, Logout(&out))
+	require.Contains(t, out.String(), "Signed out locally")
 	profileTestMissing(t, profileTestDir(t))
 	profileTestMissing(t, profileTestCacheDir(t))
 }
@@ -119,9 +104,7 @@ func TestLogoutRemovesOnlyOwnedFiles(t *testing.T) {
 		profileTestFile(t, path, []byte("keep"))
 	}
 	for range 2 {
-		if err := Logout(io.Discard); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, Logout(io.Discard))
 	}
 	for _, path := range []string{settings, oauth, session, profile} {
 		profileTestMissing(t, path)
@@ -142,14 +125,10 @@ func TestLogoutSkipsNonPrivateProfiles(t *testing.T) {
 			dir := filepath.Join(profileTestDir(t), name)
 			profileTestMkdir(t, dir)
 			profileTestFile(t, filepath.Join(dir, profileMarker), []byte(name))
-			if err := os.Chmod(filepath.Join(dir, shared), 0755); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.Chmod(filepath.Join(dir, shared), 0755))
 			file := filepath.Join(dir, "file")
 			profileTestFile(t, file, []byte("keep"))
-			if err := Logout(io.Discard); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, Logout(io.Discard))
 			profileTestKept(t, file)
 		})
 	}
@@ -167,13 +146,10 @@ func TestLogoutRefusesDirectoryInPlaceOfFile(t *testing.T) {
 		profileTestMkdir(t, path)
 	}
 	var out bytes.Buffer
-	if err := Logout(&out); err == nil || out.Len() != 0 {
-		t.Fatal("reported successful logout with directories in place of files")
-	}
+	require.Error(t, Logout(&out), "logout accepted directories in place of files")
+	require.Empty(t, out.String(), "reported successful logout")
 	for _, path := range paths {
-		if st, err := os.Lstat(path); err != nil || !st.IsDir() {
-			t.Fatalf("removed directory %s: %v", path, err)
-		}
+		require.DirExists(t, path)
 	}
 }
 
@@ -190,9 +166,7 @@ func TestLogoutRejectsRedirectedAppDirs(t *testing.T) {
 	for _, name := range []string{"auth.json", "oauth.json", "session.json"} {
 		profileTestFile(t, filepath.Join(outside, name), []byte("keep"))
 	}
-	if err := Logout(io.Discard); err == nil {
-		t.Fatal("accepted redirected app directory")
-	}
+	require.Error(t, Logout(io.Discard), "accepted redirected app directory")
 	for _, name := range []string{"auth.json", "oauth.json", "session.json"} {
 		profileTestKept(t, filepath.Join(outside, name))
 	}
@@ -228,16 +202,13 @@ func TestLogoutDoesNotFollowSymlinks(t *testing.T) {
 	profileTestFile(t, filepath.Join(owned, profileMarker), []byte(filepath.Base(owned)))
 	profileTestSymlink(t, outside, filepath.Join(owned, "outside"))
 
-	if err := Logout(io.Discard); err == nil {
-		t.Fatal("accepted symlink in place of session cache")
-	}
+	require.Error(t, Logout(io.Discard), "accepted symlink in place of session cache")
 	for _, path := range []string{owned, filepath.Join(dir, "auth.json"), filepath.Join(dir, "oauth.json")} {
 		profileTestMissing(t, path)
 	}
 	for _, path := range []string{linked, filepath.Join(forged, profileMarker), session} {
-		if _, err := os.Readlink(path); err != nil {
-			t.Fatalf("unowned symlink %s not preserved: %v", path, err)
-		}
+		_, err := os.Readlink(path)
+		require.NoError(t, err, "unowned symlink not preserved")
 	}
 	profileTestKept(t, target)
 }

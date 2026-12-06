@@ -3,18 +3,19 @@ package spotify
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"spotplay/internal/commands"
 	"spotplay/internal/testutil"
@@ -37,10 +38,8 @@ func TestRetryAfter(t *testing.T) {
 	}
 	for _, tc := range cases {
 		limit := parseRateLimit(tc.header, now)
-		if limit.seconds != tc.seconds || limit.estimated != tc.fallback {
-			t.Errorf("Retry-After %q: got %d seconds (fallback %t), want %d (fallback %t)",
-				tc.header, limit.seconds, limit.estimated, tc.seconds, tc.fallback)
-		}
+		assert.Equal(t, tc.seconds, limit.seconds, "Retry-After %q: seconds", tc.header)
+		assert.Equal(t, tc.fallback, limit.estimated, "Retry-After %q: fallback", tc.header)
 	}
 }
 
@@ -66,16 +65,12 @@ func TestRateLimitAcrossCommands(t *testing.T) {
 	for _, tc := range cases {
 		req := commands.Request{Method: tc.method, Path: tc.path}
 		_, err := withRateLimit(context.Background(), req, false, io.Discard, send)
-		if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-			t.Fatalf("%s %s: got %v, want %q", tc.method, tc.path, err, tc.wantError)
-		}
+		require.ErrorContains(t, err, tc.wantError, "%s %s", tc.method, tc.path)
 	}
-	if calls.Load() != 1 {
-		t.Fatalf("sent %d calls during cooldown", calls.Load())
-	}
-	if until, err := ActiveCooldown(time.Now().Add(time.Minute)); err != nil || !until.IsZero() {
-		t.Fatalf("expired deadline still active: %v %v", until, err)
-	}
+	require.Equal(t, int32(1), calls.Load(), "calls sent during cooldown")
+	until, err := ActiveCooldown(time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.Zero(t, until, "expired deadline still active")
 }
 
 func TestConcurrentCooldown(t *testing.T) {
@@ -86,27 +81,21 @@ func TestConcurrentCooldown(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := saveCooldown(now.Add(time.Duration(delay)*time.Second), now); err != nil {
-				t.Error(err)
-			}
+			assert.NoError(t, saveCooldown(now.Add(time.Duration(delay)*time.Second), now))
 		}()
 	}
 	wg.Wait()
-	if end, err := ActiveCooldown(now); err != nil || !end.Equal(now.Add(91*time.Second)) {
-		t.Fatalf("longest deadline lost: %v, %v", end, err)
-	}
+	end, err := ActiveCooldown(now)
+	require.NoError(t, err)
+	// A zero delta makes WithinDuration an exact time.Time.Equal check.
+	require.WithinDuration(t, now.Add(91*time.Second), end, 0, "longest deadline lost")
 	later := now.Add(time.Hour)
-	if err := saveCooldown(later.Add(time.Minute), later); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, saveCooldown(later.Add(time.Minute), later))
 	dir, err := cooldownDir(false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	items, err := os.ReadDir(dir)
-	if err != nil || len(items) != 1 {
-		t.Fatalf("expired marker cleanup: %d; %v", len(items), err)
-	}
+	require.NoError(t, err)
+	require.Len(t, items, 1, "expired marker cleanup")
 }
 
 func TestWaitRetryBoundAndCancel(t *testing.T) {
@@ -120,57 +109,44 @@ func TestWaitRetryBoundAndCancel(t *testing.T) {
 		return nil, parseRateLimit("0", time.Now())
 	}
 	_, err := withRateLimit(ctx, read, true, io.Discard, rateLimited)
-	if err == nil || calls != 2 {
-		t.Fatalf("got %v; sent %d reads", err, calls)
-	}
+	require.Error(t, err)
+	require.Equal(t, 2, calls, "--wait should retry a read once")
 	_, err = withRateLimit(ctx, write, true, io.Discard, rateLimited)
-	if err == nil || calls != 2 {
-		t.Fatal("--wait allowed a write")
-	}
+	require.Error(t, err, "--wait allowed a write")
+	require.Equal(t, 2, calls, "--wait allowed a write")
 
 	now := time.Now()
 	deadline := now.Add(100 * time.Millisecond)
-	if err := saveCooldown(deadline, now); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, saveCooldown(deadline, now))
 	readAfterDeadline := func(context.Context, commands.Request) ([]byte, error) {
-		if time.Now().Before(deadline) {
-			t.Error("sent before deadline")
-		}
+		assert.False(t, time.Now().Before(deadline), "sent before deadline")
 		return []byte("ok"), nil
 	}
 	var notices bytes.Buffer
 	_, err = withRateLimit(ctx, read, true, &notices, readAfterDeadline)
-	if err != nil || !strings.Contains(notices.String(), "waiting") {
-		t.Fatalf("wait: %v %v", err, notices.String())
-	}
+	require.NoError(t, err)
+	require.Contains(t, notices.String(), "waiting")
 
 	now = time.Now()
-	if err := saveCooldown(now.Add(time.Hour), now); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, saveCooldown(now.Add(time.Hour), now))
 	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Millisecond)
 	defer cancel()
 	_, err = withRateLimit(waitCtx, read, true, io.Discard, rateLimited)
-	if !errors.Is(err, context.DeadlineExceeded) || calls != 2 {
-		t.Fatalf("cancelled wait: %v, calls %d", err, calls)
-	}
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, 2, calls, "cancelled wait sent a request")
 }
 
 func TestCooldownNoFilesUntilRateLimited(t *testing.T) {
 	testutil.Home(t)
 	send := func(context.Context, commands.Request) ([]byte, error) { return []byte("ok"), nil }
-	data, err := withRateLimit(context.Background(), commands.Request{Method: http.MethodGet}, false, io.Discard, send)
-	if err != nil || string(data) != "ok" {
-		t.Fatalf("read: got %q, %v", data, err)
-	}
+	read := commands.Request{Method: http.MethodGet}
+	data, err := withRateLimit(context.Background(), read, false, io.Discard, send)
+	require.NoError(t, err)
+	require.Equal(t, "ok", string(data))
 	cache, err := os.UserCacheDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(cache, "spotplay")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("normal request created cooldown files")
-	}
+	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(cache, "spotplay"))
+	require.ErrorIs(t, err, os.ErrNotExist, "normal request created cooldown files")
 }
 
 func TestCooldownRejectsUnsafeDirectories(t *testing.T) {
@@ -189,31 +165,20 @@ func TestCooldownRejectsUnsafeDirectories(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			testutil.Home(t)
 			cache, err := os.UserCacheDir()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			dir := filepath.Join(cache, tc.dir)
-			if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0700))
 			if tc.symlink {
-				err = os.Symlink(t.TempDir(), dir)
+				require.NoError(t, os.Symlink(t.TempDir(), dir))
 			} else {
-				if err := os.Mkdir(dir, 0700); err != nil {
-					t.Fatal(err)
-				}
-				err = os.Chmod(dir, 0755)
-			}
-			if err != nil {
-				t.Fatal(err)
+				require.NoError(t, os.Mkdir(dir, 0700))
+				require.NoError(t, os.Chmod(dir, 0755))
 			}
 			now := time.Now()
-			if _, err := ActiveCooldown(now); err == nil {
-				t.Error("read from an unsafe cooldown directory")
-			}
-			if err := saveCooldown(now.Add(time.Hour), now); err == nil {
-				t.Error("wrote to an unsafe cooldown directory")
-			}
+			_, err = ActiveCooldown(now)
+			assert.Error(t, err, "read from an unsafe cooldown directory")
+			err = saveCooldown(now.Add(time.Hour), now)
+			assert.Error(t, err, "wrote to an unsafe cooldown directory")
 		})
 	}
 }
@@ -222,9 +187,7 @@ func TestExecuteCooldownBeforeAuthentication(t *testing.T) {
 	testutil.Home(t)
 	testutil.NoHTTP(t)
 	now := time.Now()
-	if err := saveCooldown(now.Add(time.Minute), now); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, saveCooldown(now.Add(time.Minute), now))
 	// No OAuth store exists: the cooldown must be checked before resolving a token.
 	for _, tc := range []struct {
 		transport string
@@ -235,9 +198,7 @@ func TestExecuteCooldownBeforeAuthentication(t *testing.T) {
 		{"web", commands.Request{Method: http.MethodPost, Path: "/me/player/next"}},
 	} {
 		_, err := Execute(t.Context(), tc.request, tc.transport, false, io.Discard)
-		if err == nil || !strings.Contains(err.Error(), "no request sent") {
-			t.Errorf("%s %s: %v", tc.transport, tc.request.Path, err)
-		}
+		assert.ErrorContains(t, err, "no request sent", "%s %s", tc.transport, tc.request.Path)
 	}
 }
 
@@ -255,15 +216,15 @@ func TestEmptyLibraryPage(t *testing.T) {
 	for _, tc := range cases {
 		var out bytes.Buffer
 		err := Render(&out, page, []byte(tc.body), false)
-		if (err != nil) != tc.wantError {
-			t.Fatalf("library page %q: unexpected result: %q, %v", tc.body, out.String(), err)
+		if tc.wantError {
+			require.Error(t, err, "library page %q: output %q", tc.body, out.String())
+		} else {
+			require.NoError(t, err, "library page %q", tc.body)
 		}
 		got := out.String()
 		if err != nil {
 			got = err.Error()
 		}
-		if !strings.Contains(got, tc.want) {
-			t.Errorf("library page %q: got %q, want %q", tc.body, got, tc.want)
-		}
+		assert.Contains(t, got, tc.want, "library page %q", tc.body)
 	}
 }

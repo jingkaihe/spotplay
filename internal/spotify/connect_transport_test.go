@@ -3,7 +3,6 @@ package spotify
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +12,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const fixtureConnectPath = "/connect-state/v1"
@@ -28,36 +29,36 @@ func fixtureConnectService(server *httptest.Server, auth connectAuth) connectSer
 
 func checkObserverRegistration(t *testing.T, r *http.Request) {
 	t.Helper()
-	if r.Header.Get("X-Spotify-Connection-Id") != "fixture-connection" {
-		t.Error("wrong observer connection")
-	}
+	assert.Equal(t, "fixture-connection", r.Header.Get("X-Spotify-Connection-Id"))
 	var registration map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&registration); err != nil {
-		t.Errorf("decode observer registration: %v", err)
+	err := json.NewDecoder(r.Body).Decode(&registration)
+	if !assert.NoError(t, err, "decode observer registration") {
 		return
 	}
 	device := object(registration["device"])
 	info := object(device["device_info"])
 	capabilities := object(info["capabilities"])
-	if capabilities["can_be_player"] != false || capabilities["hidden"] != true ||
-		capabilities["needs_full_player_state"] != true {
-		t.Error("expected a hidden non-player requesting full player state")
+	want := objectMap{
+		"can_be_player":           false,
+		"hidden":                  true,
+		"needs_full_player_state": true,
 	}
+	assert.Subset(t, capabilities, want,
+		"expected a hidden non-player requesting full player state")
 }
 
 func serveDealerWelcome(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
 	conn, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		t.Errorf("accept dealer connection: %v", err)
+	if !assert.NoError(t, err, "accept dealer connection") {
 		return
 	}
 	defer conn.CloseNow()
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	const welcome = `{"headers":{"Spotify-Connection-Id":"fixture-connection"}}`
-	if err := conn.Write(ctx, websocket.MessageText, []byte(welcome)); err != nil {
-		t.Errorf("send dealer welcome: %v", err)
+	err = conn.Write(ctx, websocket.MessageText, []byte(welcome))
+	if !assert.NoError(t, err, "send dealer welcome") {
 		return
 	}
 	_, _, _ = conn.Read(ctx) // Hold the connection until the observer closes it.
@@ -74,17 +75,14 @@ func TestConnectWire(t *testing.T) {
 	}`
 	mux := http.NewServeMux()
 	mux.HandleFunc("/dealer", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("access_token") != auth.AccessToken {
-			t.Error("wrong dealer credential")
-		}
+		assert.Equal(t, auth.AccessToken, r.URL.Query().Get("access_token"),
+			"wrong dealer credential")
 		handshakes.Add(1)
 		serveDealerWelcome(t, w, r)
 	})
 	mux.HandleFunc(fixtureConnectPath+"/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+auth.AccessToken ||
-			r.Header.Get("Client-Token") != auth.ClientToken {
-			t.Error("incorrect Connect credentials")
-		}
+		assert.Equal(t, "Bearer "+auth.AccessToken, r.Header.Get("Authorization"))
+		assert.Equal(t, auth.ClientToken, r.Header.Get("Client-Token"))
 		path := strings.TrimPrefix(r.URL.Path, fixtureConnectPath)
 		observerPath := strings.HasPrefix(path, "/devices/hobs_")
 		commandPath := strings.HasPrefix(path, "/player/command/from/") && strings.HasSuffix(path, "/to/speaker")
@@ -103,7 +101,7 @@ func TestConnectWire(t *testing.T) {
 			commands.Add(1)
 			w.WriteHeader(http.StatusAccepted)
 		default:
-			t.Errorf("unexpected Connect route: %s %s", r.Method, path)
+			assert.Failf(t, "unexpected Connect route", "%s %s", r.Method, path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
@@ -112,26 +110,20 @@ func TestConnectWire(t *testing.T) {
 	service := fixtureConnectService(server, auth)
 	ctx := context.Background()
 	snapshot, err := service.readSnapshot(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	snapshot.Close()
-	if snapshot.State["active_device_id"] != "speaker" || handshakes.Load() != 0 || clusters.Load() != 1 {
-		t.Error("read-only snapshot should read the cluster without a dealer handshake")
-	}
+	assert.Equal(t, "speaker", snapshot.State["active_device_id"])
+	assert.Zero(t, handshakes.Load(), "read-only snapshot made a dealer handshake")
+	assert.Equal(t, int32(1), clusters.Load())
 
 	observer, err := service.attachObserver(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	path := "/player/command/from/" + observer.DeviceID + "/to/speaker"
 	pause := map[string]any{"command": map[string]any{"endpoint": "pause"}}
 	err = observer.Send(ctx, http.MethodPost, path, pause)
 	observer.Close()
 	observer.Close() // Cleanup must be idempotent.
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, count := range []struct {
 		name string
 		got  int32
@@ -141,9 +133,7 @@ func TestConnectWire(t *testing.T) {
 		{"commands", commands.Load()},
 		{"observer deletions", deletions.Load()},
 	} {
-		if count.got != 1 {
-			t.Errorf("%s: got %d, want 1", count.name, count.got)
-		}
+		assert.Equal(t, int32(1), count.got, count.name)
 	}
 }
 
@@ -164,28 +154,27 @@ func TestConnectNoFallback(t *testing.T) {
 	ctx := context.Background()
 	_, err := service.readSnapshot(ctx)
 	var limit *rateLimitError
-	if !errors.As(err, &limit) || limit.seconds != 15 || strings.Contains(err.Error(), secret) {
-		t.Fatal("expected a redacted 429 with the server's 15-second cooldown")
-	}
+	require.ErrorAs(t, err, &limit)
+	require.Equal(t, int64(15), limit.seconds, "server's cooldown not honoured")
+	require.NotContains(t, err.Error(), secret)
 	_, err = service.attachObserver(ctx)
-	if err == nil || strings.Contains(err.Error(), secret) || calls.Load() != 2 {
-		t.Fatal("unexpected fallback or secret in dealer error")
-	}
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.Equal(t, int32(2), calls.Load(), "unexpected fallback after the dealer error")
 }
 
 func TestConnectDealerRejectsCrossServerRedirect(t *testing.T) {
 	const credential = "fixture-url-credential"
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("dealer redirect reached the second server")
+		assert.Fail(t, "dealer redirect reached the second server")
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	defer destination.Close()
 
 	var redirects atomic.Int32
 	dealer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/dealer" || r.URL.Query().Get("access_token") != credential {
-			t.Error("expected dealer handshake with fixture URL credential")
-		}
+		assert.Equal(t, "/dealer", r.URL.Path)
+		assert.Equal(t, credential, r.URL.Query().Get("access_token"))
 		redirects.Add(1)
 		// A redirect can explicitly copy the credential into its Location query.
 		http.Redirect(w, r, destination.URL+"/?"+r.URL.RawQuery, http.StatusTemporaryRedirect)
@@ -194,10 +183,7 @@ func TestConnectDealerRejectsCrossServerRedirect(t *testing.T) {
 
 	service := fixtureConnectService(dealer, connectAuth{AccessToken: credential})
 	_, err := service.attachObserver(context.Background())
-	if err == nil || strings.Contains(err.Error(), credential) {
-		t.Fatal("expected a redacted dealer connection error")
-	}
-	if got := redirects.Load(); got != 1 {
-		t.Fatalf("dealer redirects: got %d, want 1", got)
-	}
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), credential)
+	require.Equal(t, int32(1), redirects.Load())
 }

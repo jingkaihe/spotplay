@@ -3,10 +3,12 @@ package commands_test
 import (
 	"encoding/json"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"spotplay/internal/testutil"
 )
@@ -45,35 +47,19 @@ func TestCatalogRequest(t *testing.T) {
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			r, err := testutil.BuildRequest(tc.args)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if r.Method != tc.method || r.Path != tc.path || r.View != tc.view {
-				t.Errorf("got %s %s (%s), want %s %s (%s)", r.Method, r.Path, r.View, tc.method, tc.path, tc.view)
-			}
-			if got, want := r.Query.Encode(), tc.query.Encode(); got != want {
-				t.Errorf("query = %q, want %q", got, want)
-			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.method, r.Method)
+			assert.Equal(t, tc.path, r.Path)
+			assert.Equal(t, tc.view, r.View)
+			assert.Equal(t, tc.query.Encode(), r.Query.Encode())
 			if tc.body == "" {
-				if r.Body != nil {
-					t.Errorf("unexpected body: %#v", r.Body)
-				}
+				// Not assert.Nil: a typed nil body would still be sent as JSON null.
+				assert.Equal(t, nil, r.Body)
 				return
 			}
 			wire, err := json.Marshal(r.Body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got, want any
-			if err := json.Unmarshal(wire, &got); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal([]byte(tc.body), &want); err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("body = %s, want %s", wire, tc.body)
-			}
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.body, string(wire))
 		})
 	}
 }
@@ -82,17 +68,16 @@ func TestCatalogTypes(t *testing.T) {
 	for _, kind := range []string{"track", "album", "artist", "playlist", "show", "episode", "audiobook"} {
 		t.Run("search/"+kind, func(t *testing.T) {
 			r, err := testutil.BuildRequest([]string{"search", "--type", kind, "test"})
-			if err != nil || r.View != "search:"+kind+"s" || r.Query.Get("type") != kind {
-				t.Fatalf("got %+v, %v", r, err)
-			}
+			require.NoError(t, err)
+			assert.Equal(t, "search:"+kind+"s", r.View)
+			assert.Equal(t, kind, r.Query.Get("type"))
 		})
 	}
 	for _, kind := range []string{"track", "album", "show", "episode", "audiobook"} {
 		t.Run("library/list/"+kind, func(t *testing.T) {
 			r, err := testutil.BuildRequest([]string{"library", "list", "--type", kind})
-			if err != nil || r.Path != "/me/"+kind+"s" {
-				t.Fatalf("got %+v, %v", r, err)
-			}
+			require.NoError(t, err)
+			assert.Equal(t, "/me/"+kind+"s", r.Path)
 		})
 	}
 }
@@ -117,15 +102,12 @@ func TestCatalogRequestErrors(t *testing.T) {
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			r, err := testutil.BuildRequest(strings.Fields(tc.command))
-			if err == nil || !strings.Contains(err.Error(), tc.hint) {
-				t.Fatalf("got %+v, %v; want error mentioning %q", r, err, tc.hint)
-			}
+			assert.ErrorContains(t, err, tc.hint, "request: %+v", r)
 		})
 	}
 	for _, args := range [][]string{{"search", "  "}, {"playlist", "create", "  "}} {
-		if _, err := testutil.BuildRequest(args); err == nil {
-			t.Errorf("expected error for %q", args)
-		}
+		_, err := testutil.BuildRequest(args)
+		assert.Error(t, err, "args: %q", args)
 	}
 }
 
@@ -139,12 +121,10 @@ func TestCatalogBatchLimits(t *testing.T) {
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			args := append(strings.Fields(tc.command), slices.Repeat([]string{catalogTrack}, tc.max)...)
-			if _, err := testutil.BuildRequest(args); err != nil {
-				t.Fatalf("exactly %d items: %v", tc.max, err)
-			}
-			if _, err := testutil.BuildRequest(append(args, catalogTrack)); err == nil {
-				t.Fatalf("accepted %d items", tc.max+1)
-			}
+			_, err := testutil.BuildRequest(args)
+			require.NoError(t, err, "exactly %d items", tc.max)
+			_, err = testutil.BuildRequest(append(args, catalogTrack))
+			require.Error(t, err, "accepted %d items", tc.max+1)
 		})
 	}
 }

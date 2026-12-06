@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"spotplay/internal/commands"
 	"spotplay/internal/testutil"
@@ -21,28 +23,23 @@ func TestSearchToQueue(t *testing.T) {
 	const id = "3n3Ppam7vgaVa1iaRUc9Lp"
 	const uri = "spotify:track:" + id
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer example-token" || r.Header.Get("Cookie") != "" {
-			t.Error("wrong API credentials")
-		}
+		assert.Equal(t, "Bearer example-token", r.Header.Get("Authorization"))
+		assert.Empty(t, r.Header.Get("Cookie"))
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/search":
-			if r.URL.Query().Get("q") != "A & B" {
-				t.Error("search query not encoded")
-			}
+			assert.Equal(t, "A & B", r.URL.Query().Get("q"))
 			fmt.Fprintf(w, `{"tracks":{"items":[{"name":"Found","artists":[{"name":"Artist"}],"uri":%q}]}}`, uri)
 		case "POST /v1/me/player/queue":
-			if r.URL.Query().Get("uri") != uri {
-				t.Error("wrong queued item")
-			}
+			assert.Equal(t, uri, r.URL.Query().Get("uri"))
 			w.WriteHeader(204)
 		case "PUT /v1/me/player/play":
 			var b map[string][]string
-			if err := json.NewDecoder(r.Body).Decode(&b); err != nil || !reflect.DeepEqual(b["uris"], []string{uri}) || r.Header.Get("Content-Type") != "application/json" {
-				t.Error("invalid play request")
-			}
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&b))
+			assert.Equal(t, []string{uri}, b["uris"])
+			assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 			w.WriteHeader(204)
 		default:
-			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			assert.Failf(t, "unexpected request", "%s %s", r.Method, r.URL.Path)
 			w.WriteHeader(404)
 		}
 	}))
@@ -51,32 +48,21 @@ func TestSearchToQueue(t *testing.T) {
 	execute := func(r commands.Request) []byte {
 		t.Helper()
 		b, err := callAPI(ctx, spotifyHTTP(), srv.URL+"/v1", "example-token", r)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		return b
 	}
 	r, err := testutil.BuildRequest([]string{"search", "A & B"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var out bytes.Buffer
-	if err := Render(&out, r, execute(r), false); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, Render(&out, r, execute(r), false))
 	fields := strings.Fields(out.String())
-	if !reflect.DeepEqual(fields, []string{"Found", "Artist", uri}) {
-		t.Fatalf("search output: %q", out.String())
-	}
+	require.Equal(t, []string{"Found", "Artist", uri}, fields)
 	for _, args := range [][]string{{"queue", "add", fields[2]}, {"play", fields[2]}} {
 		r, err := testutil.BuildRequest(args)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		out.Reset()
-		if err := Render(&out, r, execute(r), true); err != nil || out.String() != "null\n" {
-			t.Fatalf("mutation JSON: %q, %v", out.String(), err)
-		}
+		require.NoError(t, Render(&out, r, execute(r), true), "%v", args)
+		require.Equal(t, "null\n", out.String(), "mutation JSON for %v", args)
 	}
 }
 func TestWriteIgnoresOpaqueSuccessBody(t *testing.T) {
@@ -89,22 +75,17 @@ func TestWriteIgnoresOpaqueSuccessBody(t *testing.T) {
 	const uri = "spotify:track:3n3Ppam7vgaVa1iaRUc9Lp"
 	for _, args := range [][]string{{"queue", "add", uri}, {"next"}} {
 		r, err := testutil.BuildRequest(args)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		b, err := callAPI(ctx, spotifyHTTP(), srv.URL, "example-token", r)
-		if err != nil || b != nil {
-			t.Fatalf("%v: body %q, error %v", args, b, err)
-		}
+		require.NoError(t, err, "%v", args)
+		require.Nil(t, b, "%v", args)
 		var out bytes.Buffer
-		if err := Render(&out, r, b, false); err != nil || out.String() != "OK\n" {
-			t.Fatalf("%v: output %q, error %v", args, out.String(), err)
-		}
+		require.NoError(t, Render(&out, r, b, false), "%v", args)
+		require.Equal(t, "OK\n", out.String(), "%v", args)
 	}
 	read := commands.Request{Method: http.MethodGet, Path: "/me/player/queue", View: "queue"}
-	if _, err := callAPI(ctx, spotifyHTTP(), srv.URL, "example-token", read); err == nil {
-		t.Fatal("expected invalid JSON error for a read")
-	}
+	_, err := callAPI(ctx, spotifyHTTP(), srv.URL, "example-token", read)
+	require.Error(t, err, "expected invalid JSON error for a read")
 }
 func TestAPIErrors(t *testing.T) {
 	for _, tc := range []struct {
@@ -120,21 +101,26 @@ func TestAPIErrors(t *testing.T) {
 				io.WriteString(w, `{"error":{"message":"fixture-secret"}}`)
 			}))
 			defer srv.Close()
-			_, err := callAPI(context.Background(), spotifyHTTP(), srv.URL, "fixture-secret", commands.Request{Method: "POST", Path: "/me/player/queue"})
-			if err == nil || !strings.Contains(err.Error(), tc.hint) || strings.Contains(err.Error(), "fixture-secret") || calls != 1 {
-				t.Fatalf("%d calls; error %v", calls, err)
-			}
+			req := commands.Request{Method: "POST", Path: "/me/player/queue"}
+			_, err := callAPI(context.Background(), spotifyHTTP(), srv.URL, "fixture-secret", req)
+			require.ErrorContains(t, err, tc.hint)
+			require.NotContains(t, err.Error(), "fixture-secret")
+			require.Equal(t, 1, calls)
 		})
 	}
 }
 func TestRedirectNoCredentialForward(t *testing.T) {
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("redirect unexpectedly followed") }))
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Fail(t, "redirect unexpectedly followed")
+	}))
 	defer other.Close()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, 307) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL, 307)
+	}))
 	defer srv.Close()
-	if _, err := callAPI(context.Background(), spotifyHTTP(), srv.URL, "dummy", commands.Request{Method: "GET", Path: "/me"}); err == nil {
-		t.Fatal("expected redirect error")
-	}
+	req := commands.Request{Method: "GET", Path: "/me"}
+	_, err := callAPI(context.Background(), spotifyHTTP(), srv.URL, "dummy", req)
+	require.Error(t, err)
 }
 func TestOutputViews(t *testing.T) {
 	for _, tc := range []struct {
@@ -177,14 +163,10 @@ func TestOutputViews(t *testing.T) {
 		},
 	} {
 		var out bytes.Buffer
-		err := Render(&out, commands.Request{View: tc.view, Query: url.Values{"uris": {"id1,id2"}}}, []byte(tc.data), false)
-		if err != nil {
-			t.Fatal(err)
-		}
+		req := commands.Request{View: tc.view, Query: url.Values{"uris": {"id1,id2"}}}
+		require.NoError(t, Render(&out, req, []byte(tc.data), false), tc.view)
 		for _, w := range tc.want {
-			if !strings.Contains(out.String(), w) {
-				t.Errorf("%s: missing %q in %q", tc.view, w, out.String())
-			}
+			assert.Contains(t, out.String(), w, tc.view)
 		}
 	}
 }

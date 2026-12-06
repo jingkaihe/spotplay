@@ -3,6 +3,8 @@ package version
 import (
 	"runtime/debug"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 )
 
 func TestWithBuildInfo(t *testing.T) {
@@ -36,9 +38,7 @@ func TestWithBuildInfo(t *testing.T) {
 		},
 		{"unstamped build keeps defaults", dev, unstamped, dev},
 	} {
-		if got := withBuildInfo(tc.info, tc.build); got != tc.want {
-			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
-		}
+		assert.Equal(t, tc.want, withBuildInfo(tc.info, tc.build), tc.name)
 	}
 }
 
@@ -68,8 +68,6 @@ func TestInfoString(t *testing.T) {
 			"spotplay dev (commit unknown, go1.27.3 linux/amd64)",
 		},
 	} {
-		if got := tc.info.String(); got != tc.want {
-			t.Errorf("got %q, want %q", got, tc.want)
-		}
+		assert.Equal(t, tc.want, tc.info.String())
 	}
 }

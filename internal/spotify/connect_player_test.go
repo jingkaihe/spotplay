@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"spotplay/internal/commands"
 	"spotplay/internal/testutil"
@@ -80,19 +82,14 @@ func playerFixture(t *testing.T) objectMap {
     ]
   }
 }`
-	err := json.Unmarshal([]byte(snapshot), &cluster)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(snapshot), &cluster))
 	return cluster
 }
 
 func playerFixtureRequest(t *testing.T, cli string) commands.Request {
 	t.Helper()
 	r, err := testutil.BuildRequest(strings.Fields(cli))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return r
 }
 
@@ -105,22 +102,16 @@ func sentPlayerPayload(t *testing.T, cli, wantMethod, wantPath string) objectMap
 	var payload objectMap
 	send := func(ctx context.Context, method, path string, body any) error {
 		calls++
-		if ctx != t.Context() {
-			t.Error("command did not use the caller's context")
-		}
-		if method != wantMethod || path != wantPath {
-			t.Errorf("sent %s %s; want %s %s", method, path, wantMethod, wantPath)
-		}
+		assert.Same(t, t.Context(), ctx, "command did not use the caller's context")
+		assert.Equal(t, wantMethod, method)
+		assert.Equal(t, wantPath, path)
 		payload = object(body)
 		return nil
 	}
 	data, err := s.handle(t.Context(), r, send)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if calls != 1 || len(data) != 0 {
-		t.Fatalf("mutation made %d calls and returned %q; want one call and no data", calls, data)
-	}
+	require.NoError(t, err)
+	require.Equal(t, 1, calls, "mutation calls")
+	require.Empty(t, data, "mutation returned data")
 	return payload
 }
 
@@ -129,14 +120,11 @@ func checkPlayerCommand(t *testing.T, cli, target string, want objectMap) {
 	path := "/player/command/from/controller/to/" + target
 	payload := sentPlayerPayload(t, cli, "POST", path)
 	cmd := object(payload["command"])
-	if cmd == nil || len(payload) != 1 {
-		t.Fatalf("invalid command envelope: %#v", payload)
-	}
+	require.NotNil(t, cmd, "invalid command envelope: %#v", payload)
+	require.Len(t, payload, 1, "invalid command envelope")
 	checkPlayerCommandID(t, object(cmd["logging_params"])["command_id"])
 	delete(cmd, "logging_params") // Random ID; compare the deterministic part separately.
-	if !reflect.DeepEqual(cmd, want) {
-		t.Errorf("%s payload = %#v; want %#v", cli, cmd, want)
-	}
+	assert.Equal(t, want, cmd)
 }
 
 func TestConnectPlayerCommands(t *testing.T) {
@@ -189,9 +177,7 @@ func TestConnectPlayerVolume(t *testing.T) {
 		t.Run(tc.cli, func(t *testing.T) {
 			path := "/connect/volume/from/controller/to/" + tc.target
 			body := sentPlayerPayload(t, tc.cli, "PUT", path)
-			if !reflect.DeepEqual(body, objectMap{"volume": tc.volume}) {
-				t.Errorf("payload = %#v; want volume %d", body, tc.volume)
-			}
+			assert.Equal(t, objectMap{"volume": tc.volume}, body)
 		})
 	}
 }
@@ -202,9 +188,7 @@ func TestConnectPlayerTransfer(t *testing.T) {
 	checkPlayerCommandID(t, body["command_id"])
 	delete(body, "command_id")
 	want := objectMap{"transfer_options": objectMap{"restore_paused": "restore"}}
-	if !reflect.DeepEqual(body, want) {
-		t.Errorf("transfer payload = %#v; want %#v", body, want)
-	}
+	assert.Equal(t, want, body)
 }
 
 func TestConnectPlayerPlayURIs(t *testing.T) {
@@ -244,20 +228,19 @@ func checkPlayerCommandID(t *testing.T, value any) {
 	t.Helper()
 	id, _ := value.(string)
 	b, err := hex.DecodeString(id)
-	if err != nil || len(b) != 16 {
-		t.Fatalf("bad command id: %q", id)
-	}
+	require.NoError(t, err, "bad command id: %q", id)
+	require.Len(t, b, 16, "bad command id: %q", id)
 }
 
 func checkPlayerRejected(t *testing.T, s playerCluster, r commands.Request) {
 	t.Helper()
+	// handle calls send synchronously, so stopping the test here is safe.
 	send := func(context.Context, string, string, any) error {
-		t.Fatalf("unexpected send for %s %s", r.Method, r.Path)
+		require.Failf(t, "unexpected send", "%s %s", r.Method, r.Path)
 		return nil
 	}
-	if _, err := s.handle(t.Context(), r, send); err == nil {
-		t.Errorf("accepted invalid request: %#v", r)
-	}
+	_, err := s.handle(t.Context(), r, send)
+	assert.Error(t, err, "accepted invalid request: %#v", r)
 }
 
 func TestConnectPlayerRejectsUnsafeRoutes(t *testing.T) {
@@ -300,9 +283,7 @@ func TestConnectPlayerActiveSelectionAndNoReplay(t *testing.T) {
 	devices := object(raw["devices"])
 	object(devices["desk"])["is_active_device"] = true
 	s := playerSnapshot(raw, "controller")
-	if s.active != "desk" {
-		t.Fatal("single flagged active device not recognized")
-	}
+	require.Equal(t, "desk", s.active, "single flagged active device not recognized")
 	// A malformed active ID must not fall back to a flagged device.
 	raw["active_device_id"] = 123
 	checkPlayerRejected(t, playerSnapshot(raw, "controller"), playerFixtureRequest(t, "next"))
@@ -310,25 +291,20 @@ func TestConnectPlayerActiveSelectionAndNoReplay(t *testing.T) {
 
 	object(devices["pocket"])["is_active"] = true
 	s = playerSnapshot(raw, "controller")
-	if s.active != "" {
-		t.Fatal("ambiguous active device")
-	}
+	require.Empty(t, s.active, "ambiguous active device")
 	// An explicit known destination still works. An uncertain outcome must not
 	// trigger a second command, even to the same target.
 	want := errors.New("connection closed after write")
 	calls := 0
 	send := func(_ context.Context, _, path string, _ any) error {
 		calls++
-		if !strings.HasSuffix(path, "/from/controller/to/pocket") {
-			t.Errorf("wrong route: %s", path)
-		}
+		assert.True(t, strings.HasSuffix(path, "/from/controller/to/pocket"), "wrong route: %s", path)
 		return want
 	}
 	r := playerFixtureRequest(t, "next --device pocket")
 	_, err := s.handle(t.Context(), r, send)
-	if calls != 1 || !errors.Is(err, want) {
-		t.Errorf("calls=%d err=%v", calls, err)
-	}
+	assert.Equal(t, 1, calls)
+	assert.ErrorIs(t, err, want)
 }
 
 func TestConnectPlayerMalformedRequests(t *testing.T) {
@@ -366,44 +342,30 @@ func TestConnectPlayerViews(t *testing.T) {
 	} {
 		r := playerFixtureRequest(t, tc.command)
 		data, err := s.handle(t.Context(), r, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err, tc.command)
 		var out bytes.Buffer
-		if err := Render(&out, r, data, false); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, Render(&out, r, data, false), tc.command)
 		for _, w := range tc.words {
-			if !strings.Contains(out.String(), w) {
-				t.Errorf("%s missing %q: %s", tc.command, w, &out)
-			}
+			assert.Contains(t, out.String(), w, tc.command)
 		}
 		var m objectMap
-		if err := json.Unmarshal(data, &m); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal(data, &m), tc.command)
 		switch tc.command {
 		case "devices":
 			devices := array(m["devices"])
-			if len(devices) != 2 {
-				t.Fatalf("expected two visible devices: %s", data)
-			}
+			require.Len(t, devices, 2, "expected two visible devices")
 			desk := object(devices[0])
-			if desk["id"] != "desk" || desk["volume_percent"] != 50.0 {
-				t.Errorf("wrong desk device: %#v", desk)
-			}
+			assert.Equal(t, "desk", desk["id"])
+			assert.Equal(t, 50.0, desk["volume_percent"])
 			pocket := object(devices[1])
-			if pocket["id"] != "pocket" || pocket["volume_percent"] != 0.0 {
-				t.Errorf("wrong pocket device: %#v", pocket)
-			}
+			assert.Equal(t, "pocket", pocket["id"])
+			assert.Equal(t, 0.0, pocket["volume_percent"])
 		case "status":
-			if m["shuffle_state"] != true || m["repeat_state"] != "context" || m["progress_ms"] != 12000.0 {
-				t.Errorf("wrong player options: %s", data)
-			}
+			assert.Equal(t, true, m["shuffle_state"])
+			assert.Equal(t, "context", m["repeat_state"])
+			assert.Equal(t, 12000.0, m["progress_ms"])
 		case "queue list":
-			if len(array(m["queue"])) != 1 {
-				t.Errorf("wrong queue: %s", data)
-			}
+			assert.Len(t, array(m["queue"]), 1)
 		}
 	}
 }
@@ -416,9 +378,8 @@ func TestConnectPlayerEmptyViews(t *testing.T) {
 		"queue":   `{"currently_playing":null,"queue":[]}`,
 	} {
 		data, err := empty.handle(t.Context(), playerFixtureRequest(t, command), nil)
-		if err != nil || string(data) != want {
-			t.Errorf("empty %s: got %s, %v", command, data, err)
-		}
+		assert.NoError(t, err, "empty %s", command)
+		assert.Equal(t, want, string(data), "empty %s", command)
 	}
 }
 
@@ -433,9 +394,7 @@ func TestConnectPlayerPlaybackFlags(t *testing.T) {
 		{objectMap{"is_paused": false}, true},
 		{objectMap{}, false},
 	} {
-		if got := playerIsPlaying(tc.player); got != tc.want {
-			t.Errorf("flags %v: playing = %t; want %t", tc.player, got, tc.want)
-		}
+		assert.Equal(t, tc.want, playerIsPlaying(tc.player), "flags %v", tc.player)
 	}
 }
 
@@ -469,20 +428,16 @@ func TestConnectPlayerLifecycle(t *testing.T) {
 			}
 			r := playerFixtureRequest(t, tc.cli)
 			_, err := runConnectPlayer(t.Context(), connectAuth{}, r, opener("read"), opener("open"))
-			if got := strings.Join(calls, " "); got != tc.wantCalls {
-				t.Errorf("calls = %q; want %q", got, tc.wantCalls)
-			}
+			assert.Equal(t, tc.wantCalls, strings.Join(calls, " "))
 			if tc.openErr != nil {
-				if !errors.Is(err, tc.openErr) {
-					t.Errorf("got %v; want snapshot error", err)
-				}
+				assert.ErrorIs(t, err, tc.openErr)
 				return
 			}
 			// Reads work with an empty cluster. A mutation must fail, but still close.
-			if tc.cli == "pause" && err == nil {
-				t.Error("mutation unexpectedly succeeded")
-			} else if tc.cli != "pause" && err != nil {
-				t.Fatal(err)
+			if tc.cli == "pause" {
+				assert.Error(t, err, "mutation unexpectedly succeeded")
+			} else {
+				require.NoError(t, err)
 			}
 		})
 	}

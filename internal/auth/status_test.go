@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"spotplay/internal/testutil"
 )
 
@@ -18,9 +20,7 @@ func TestInspectIgnoresLegacySources(t *testing.T) {
 		"Session": {"accessToken":"canary-session", "accessTokenExpirationTimestampMs":4102444800000, "isAnonymous":false}
 	}`
 	cookieFile := filepath.Join(t.TempDir(), "canary-cookie-file")
-	if err := os.WriteFile(cookieFile, []byte("canary-cookie"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(cookieFile, []byte("canary-cookie"), 0600))
 	for _, tc := range []struct {
 		name, token, cookie, file, preference string
 	}{
@@ -39,20 +39,15 @@ func TestInspectIgnoresLegacySources(t *testing.T) {
 			t.Setenv("SPOTPLAY_COOKIE_FILE", tc.file)
 			t.Setenv("SPOTPLAY_CLIENT_ID", "canary-other-client")
 			config, err := os.UserConfigDir()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if tc.preference != "" {
 				writeStatusFile(t, filepath.Join(config, "spotplay", "auth.json"), tc.preference)
 			}
 			cache, err := os.UserCacheDir()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			writeStatusFile(t, filepath.Join(cache, "spotplay", "session.json"), legacyCache)
-			if got := Inspect(); got != (LocalStatus{Source: "not configured"}) {
-				t.Fatal("legacy settings supplied or masked a missing credential")
-			}
+			require.Equal(t, LocalStatus{Source: "not configured"}, Inspect(),
+				"legacy settings supplied or masked a missing credential")
 			expires := time.Now().UTC().Add(time.Hour)
 			cred := oauthCredential{
 				ClientID:     "canary-client",
@@ -60,28 +55,22 @@ func TestInspectIgnoresLegacySources(t *testing.T) {
 				RefreshToken: "canary-refresh",
 				ExpiresAt:    expires,
 			}
-			if err := oauthStore(cred); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, oauthStore(cred))
 			got := Inspect()
-			if got.Source != "OAuth" || !got.Configured || got.Issue != "" {
-				t.Fatal("legacy settings masked the saved OAuth credential")
-			}
-			if got.CachedExpiry == nil || !got.CachedExpiry.Equal(expires) {
-				t.Fatal("status did not use the saved OAuth expiry")
-			}
+			require.Equal(t, "OAuth", got.Source, "legacy settings masked the saved OAuth credential")
+			require.True(t, got.Configured, "legacy settings masked the saved OAuth credential")
+			require.Empty(t, got.Issue)
+			require.NotNil(t, got.CachedExpiry, "status did not use the saved OAuth expiry")
+			// A zero delta requires the same instant, like time.Time.Equal.
+			require.WithinDuration(t, expires, *got.CachedExpiry, 0)
 		})
 	}
 }
 
 func writeStatusFile(t *testing.T, path, data string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, []byte(data), 0600))
 }
 
 func TestInspectInvalidCredential(t *testing.T) {
@@ -89,19 +78,11 @@ func TestInspectInvalidCredential(t *testing.T) {
 	want := LocalStatus{Source: "OAuth", Issue: "Saved OAuth credential is unreadable or invalid."}
 	for _, contents := range []string{"canary-broken-json", `{"access_token":"canary-incomplete"}`} {
 		writeStatusFile(t, path, contents)
-		if Inspect() != want {
-			t.Fatal("did not safely report a malformed credential")
-		}
+		require.Equal(t, want, Inspect(), "malformed credential %q", contents)
 	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(path, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if Inspect() != want {
-		t.Fatal("did not safely report a non-regular credential file")
-	}
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Mkdir(path, 0700))
+	require.Equal(t, want, Inspect(), "non-regular credential file")
 }
 
 func TestInspectNonPrivateCredential(t *testing.T) {
@@ -113,11 +94,7 @@ func TestInspectNonPrivateCredential(t *testing.T) {
 		"client_id":"canary-client", "access_token":"canary-access",
 		"refresh_token":"canary-refresh", "expires_at":"2030-01-01T00:00:00Z"
 	}`)
-	if err := os.Chmod(path, 0644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(path, 0644))
 	want := LocalStatus{Source: "OAuth", Issue: "Saved OAuth credential is unreadable or invalid."}
-	if Inspect() != want {
-		t.Fatal("did not safely report a non-private credential file")
-	}
+	require.Equal(t, want, Inspect(), "non-private credential file")
 }

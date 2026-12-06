@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"spotplay/internal/testutil"
 )
 
@@ -21,25 +24,17 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 func seedOAuth(t *testing.T, accessToken string) {
 	t.Helper()
 	base, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	dir := filepath.Join(base, "spotplay")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(dir, 0700))
 	data, err := json.Marshal(map[string]string{
 		"client_id":     "test-client",
 		"access_token":  accessToken,
 		"refresh_token": "test-refresh",
 		"expires_at":    time.Now().Add(time.Hour).Format(time.RFC3339),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "oauth.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "oauth.json"), data, 0600))
 }
 
 func TestExecutePlayerTransport(t *testing.T) {
@@ -66,20 +61,17 @@ func TestExecutePlayerTransport(t *testing.T) {
 			calls := 0
 			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
-				if req.Method != http.MethodGet || req.URL.String() != tc.url {
-					t.Error("request sent to the wrong endpoint")
-				}
-				if req.Header.Get("Authorization") != "Bearer "+token || req.Header.Get("Cookie") != "" {
-					t.Error("expected stored OAuth bearer and no cookie")
-				}
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+				assert.Equal(t, http.MethodGet, req.Method)
+				assert.Equal(t, tc.url, req.URL.String())
+				assert.Equal(t, "Bearer "+token, req.Header.Get("Authorization"),
+					"expected the stored OAuth bearer")
+				assert.Empty(t, req.Header.Get("Cookie"))
+				body := io.NopCloser(strings.NewReader("{}"))
+				return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
 			})
-			if _, err := Execute(t.Context(), r, tc.transport, false, io.Discard); err != nil {
-				t.Fatal(err)
-			}
-			if calls != 1 {
-				t.Errorf("sent %d requests, want 1", calls)
-			}
+			_, err := Execute(t.Context(), r, tc.transport, false, io.Discard)
+			require.NoError(t, err)
+			assert.Equal(t, 1, calls)
 		})
 	}
 }
@@ -93,9 +85,7 @@ func TestExecuteRequiresStoredOAuth(t *testing.T) {
 	r := playerFixtureRequest(t, "devices")
 	for _, transport := range []string{"auto", "web", "connect"} {
 		_, err := Execute(t.Context(), r, transport, false, io.Discard)
-		if err == nil || !strings.Contains(err.Error(), "not signed in") {
-			t.Errorf("%s: want not signed in, got %v", transport, err)
-		}
+		assert.ErrorContains(t, err, "not signed in", transport)
 	}
 }
 
@@ -103,11 +93,7 @@ func TestConnectRejectsCatalogBeforeAuthentication(t *testing.T) {
 	testutil.Home(t)
 	testutil.NoHTTP(t)
 	r, err := testutil.BuildRequest([]string{"library", "list"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_, err = Execute(t.Context(), r, "connect", false, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "need the catalog backend") {
-		t.Fatalf("expected a local capability error, got %v", err)
-	}
+	require.ErrorContains(t, err, "need the catalog backend")
 }

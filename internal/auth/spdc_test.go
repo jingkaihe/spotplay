@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"spotplay/internal/testutil"
 )
@@ -25,10 +27,7 @@ func spdcTestResponse(status int, body string) *http.Response {
 
 // Vectors generated from the reference implementation of the web-player TOTP.
 func TestSPDCTOTP(t *testing.T) {
-	key := spdcDeriveKey("abc")
-	if string(key) != "104104104" {
-		t.Fatalf("deriveKey = %q", key)
-	}
+	require.Equal(t, "104104104", string(spdcDeriveKey("abc")))
 	cases := []struct {
 		secret string
 		ms     int64
@@ -40,9 +39,8 @@ func TestSPDCTOTP(t *testing.T) {
 		{",7/*F(\"rLJ2oxaKL^f+E1xvP@N", 1796560584000, "446983"},
 	}
 	for _, tc := range cases {
-		if got := spdcTOTP(spdcDeriveKey(tc.secret), tc.ms); got != tc.want {
-			t.Errorf("totp(%q, %d) = %s, want %s", tc.secret, tc.ms, got, tc.want)
-		}
+		got := spdcTOTP(spdcDeriveKey(tc.secret), tc.ms)
+		assert.Equal(t, tc.want, got, "totp(%q, %d)", tc.secret, tc.ms)
 	}
 }
 
@@ -52,29 +50,21 @@ func TestSPDCParseSecrets(t *testing.T) {
 		"{secret:\"{iOFn;4}<1PFYKPV?5{%u14]M>/V0hDH\",version:59}]"
 	found := map[int]string{}
 	spdcParseSecrets(bundle, found)
-	if len(found) != 3 {
-		t.Fatalf("parsed %d secrets, want 3", len(found))
-	}
-	if found[61] != ",7/*F(\"rLJ2oxaKL^f+E1xvP@N" {
-		t.Errorf("v61 secret = %q", found[61])
-	}
+	require.Len(t, found, 3)
+	assert.Equal(t, ",7/*F(\"rLJ2oxaKL^f+E1xvP@N", found[61])
 	active := spdcActiveSecret([]spdcBundleSecret{
 		{Secret: found[59], Version: 59},
 		{Secret: found[61], Version: 61},
 		{Secret: found[60], Version: 60},
 	})
-	if active.Version != 61 {
-		t.Errorf("active version = %d, want 61", active.Version)
-	}
+	assert.Equal(t, 61, active.Version)
 }
 
 func spdcTestHome(t *testing.T) string {
 	t.Helper()
 	testutil.Home(t)
 	dir, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return filepath.Join(dir, "spotplay", "sp_dc.json")
 }
 
@@ -89,13 +79,12 @@ func TestSPDCLoginExchange(t *testing.T) {
 		case r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".js"):
 			return spdcTestResponse(200, "let eB=[{secret:',7/*F(\"rLJ2oxaKL^f+E1xvP@N',version:61}]"), nil
 		case strings.HasSuffix(r.URL.Path, "/api/token"):
-			if r.Header.Get("Cookie") != "sp_dc=fixture-cookie" {
-				t.Error("cookie not sent")
-			}
+			// Runs inside RoundTrip, so failures are reported with assert.
+			assert.Equal(t, "sp_dc=fixture-cookie", r.Header.Get("Cookie"), "cookie not sent")
 			q := r.URL.Query()
-			if q.Get("totp") != q.Get("totpServer") || len(q.Get("totp")) != 6 || q.Get("totpVer") != "61" {
-				t.Errorf("bad TOTP parameters: %v", q)
-			}
+			assert.Equal(t, q.Get("totp"), q.Get("totpServer"), "server TOTP differs")
+			assert.Len(t, q.Get("totp"), 6)
+			assert.Equal(t, "61", q.Get("totpVer"))
 			return spdcTestResponse(200, fmt.Sprintf(`{"accessToken":"fixture-access","accessTokenExpirationTimestampMs":%d,"isAnonymous":false}`,
 				time.Now().Add(time.Hour).UnixMilli())), nil
 		}
@@ -104,23 +93,16 @@ func TestSPDCLoginExchange(t *testing.T) {
 	ctx := context.Background()
 	SPDCLoginTransport = transport
 	t.Cleanup(func() { SPDCLoginTransport = nil })
-	if err := SPDCLogin(ctx, io.Discard, "sp_dc=not-a-cookie"); err == nil {
-		t.Fatal("accepted a full Cookie header")
-	}
-	if err := SPDCLogin(ctx, io.Discard, "fixture-cookie"); err != nil {
-		t.Fatalf("login: %v", err)
-	}
-	if calls < 3 {
-		t.Fatalf("expected server-time, bundle and token calls, got %d", calls)
-	}
-	if tok, err := spdcToken(ctx, transport); err != nil || tok != "fixture-access" {
-		t.Fatalf("cached token: %q, %v", tok, err)
-	}
+	require.Error(t, SPDCLogin(ctx, io.Discard, "sp_dc=not-a-cookie"), "accepted a full Cookie header")
+	require.NoError(t, SPDCLogin(ctx, io.Discard, "fixture-cookie"))
+	require.GreaterOrEqual(t, calls, 3, "expected server-time, bundle and token calls")
+	tok, err := spdcToken(ctx, transport)
+	require.NoError(t, err)
+	require.Equal(t, "fixture-access", tok)
 	// A rejected cookie must be reported without leaking the value.
 	data, err := os.ReadFile(path)
-	if err != nil || strings.Contains(string(data), "oauth") {
-		t.Fatal("credential not stored as sp_dc JSON")
-	}
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "oauth", "credential not stored as sp_dc JSON")
 }
 
 func TestSPDCFailures(t *testing.T) {
@@ -128,34 +110,26 @@ func TestSPDCFailures(t *testing.T) {
 	// A rejected or anonymous exchange must fail without storing anything.
 	// spdcExchange is driven indirectly through SPDCLogin with a bundle-first
 	// discovery that never reaches a usable token here.
-	if err := SPDCLogin(context.Background(), io.Discard, "has space"); err == nil {
-		t.Fatal("invalid cookie accepted")
-	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("failed login stored a credential")
-	}
+	require.Error(t, SPDCLogin(context.Background(), io.Discard, "has space"), "invalid cookie accepted")
+	_, err := os.Stat(path)
+	require.ErrorIs(t, err, os.ErrNotExist, "failed login stored a credential")
 }
 
 func TestSPDCStoragePrivacy(t *testing.T) {
 	path := spdcTestHome(t)
-	if err := spdcStore(spdcCredential{SPDC: "c", AccessToken: "t", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("credential mode: %v", err)
-	}
-	if err := os.Chmod(path, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := spdcLoad(); err == nil {
-		t.Fatal("accepted readable-by-others credential")
-	}
+	cred := spdcCredential{SPDC: "c", AccessToken: "t", ExpiresAt: time.Now().Add(time.Hour)}
+	require.NoError(t, spdcStore(cred))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm(), "credential mode")
+	require.NoError(t, os.Chmod(path, 0644))
+	_, err = spdcLoad()
+	require.Error(t, err, "accepted readable-by-others credential")
 }
 
 func TestSPDCTokenSourceFallback(t *testing.T) {
 	spdcTestHome(t)
 	// No sp_dc credential: falls back to OAuth's missing-credential error.
-	if _, _, err := TokenSource(context.Background()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected missing credential, got %v", err)
-	}
+	_, _, err := TokenSource(context.Background())
+	require.ErrorIs(t, err, os.ErrNotExist)
 }

@@ -13,11 +13,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"spotplay/internal/testutil"
 )
@@ -34,9 +36,7 @@ func oauthTestHome(t *testing.T) string {
 	t.Helper()
 	testutil.Home(t)
 	dir, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return filepath.Join(dir, "spotplay", "oauth.json")
 }
 
@@ -44,24 +44,23 @@ func oauthTestResponse(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
 }
 
+// oauthTestForm runs inside RoundTrip, so it reports failures with assert
+// rather than stopping the test goroutine.
 func oauthTestForm(t *testing.T, r *http.Request) url.Values {
 	t.Helper()
-	if r.Method != "POST" || r.URL.String() != "https://accounts.spotify.com/api/token" || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || r.Header.Get("Authorization") != "" {
-		t.Fatal("wrong token request endpoint, method, or headers")
-	}
+	assert.Equal(t, http.MethodPost, r.Method)
+	assert.Equal(t, "https://accounts.spotify.com/api/token", r.URL.String())
+	assert.Equal(t, "application/x-www-form-urlencoded", r.Header.Get("Content-Type"))
+	assert.Empty(t, r.Header.Get("Authorization"))
 	defer r.Body.Close()
-	if err := r.ParseForm(); err != nil {
-		t.Fatal(err)
-	}
+	assert.NoError(t, r.ParseForm())
 	return r.PostForm
 }
 
 func oauthTestLoginParameters(t *testing.T, raw, redirect string) (state, challenge string) {
 	t.Helper()
 	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	q := u.Query()
 	state, challenge = q.Get("state"), q.Get("code_challenge")
 	const scopes = "user-read-playback-state user-modify-playback-state user-read-currently-playing " +
@@ -76,12 +75,11 @@ func oauthTestLoginParameters(t *testing.T, raw, redirect string) (state, challe
 		"code_challenge_method": {"S256"},
 		"code_challenge":        {challenge},
 	}
-	if raw != "https://accounts.spotify.com/authorize?"+want.Encode() || challenge == "" {
-		t.Fatal("invalid authorization URL")
-	}
-	if decoded, err := base64.RawURLEncoding.DecodeString(state); err != nil || len(decoded) < 16 {
-		t.Fatal("invalid state")
-	}
+	require.Equal(t, "https://accounts.spotify.com/authorize?"+want.Encode(), raw)
+	require.NotEmpty(t, challenge)
+	decoded, err := base64.RawURLEncoding.DecodeString(state)
+	require.NoError(t, err, "invalid state")
+	require.GreaterOrEqual(t, len(decoded), 16, "state too short")
 	return state, challenge
 }
 
@@ -99,33 +97,37 @@ func TestOAuthLoginPKCE(t *testing.T) {
 			path := oauthTestHome(t)
 			var addr, challenge, output string
 			const redirect = "http://127.0.0.1:43821/callback"
+			// oauthLoginWith calls listen and writes to out on the calling
+			// goroutine, so they may stop the test with require.
 			listen := func(network, address string) (net.Listener, error) {
-				if network != "tcp4" || address != "127.0.0.1:43821" {
-					t.Fatal("not binding fixed loopback address")
-				}
+				require.Equal(t, "tcp4", network)
+				require.Equal(t, "127.0.0.1:43821", address)
 				l, err := net.Listen(network, "127.0.0.1:0")
 				if err == nil {
 					addr = l.Addr().String()
 				}
 				return l, err
 			}
-			client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			client := &http.Client{
+				Transport: &http.Transport{DisableKeepAlives: true},
+				Timeout:   2 * time.Second,
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
 			callback := func(query string, status int) {
 				t.Helper()
 				req, err := http.NewRequest("GET", "http://"+addr+"/callback?"+query, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				req.Host = "127.0.0.1:43821"
 				resp, err := client.Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				defer resp.Body.Close()
 				body, err := io.ReadAll(resp.Body)
-				if err != nil || resp.StatusCode != status || bytes.Contains(body, []byte("secret")) || resp.Header.Get("Cache-Control") != "no-store" {
-					t.Fatalf("unexpected callback response, HTTP %d", resp.StatusCode)
-				}
+				require.NoError(t, err)
+				require.Equal(t, status, resp.StatusCode)
+				require.NotContains(t, string(body), "secret")
+				require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
 			}
 			visit := func(raw string) {
 				t.Helper()
@@ -147,67 +149,65 @@ func TestOAuthLoginPKCE(t *testing.T) {
 				output += s
 				switch s {
 				case "Logged in to Spotify.\n":
-					if _, err := os.Stat(path); err != nil {
-						t.Fatal("confirmed login before saving credential")
-					}
+					require.FileExists(t, path, "confirmed login before saving credential")
 				default:
 					raw, ok := strings.CutPrefix(s, "Open this URL to log in to Spotify:\n")
-					if !ok || addr == "" || printedURL != "" {
-						t.Fatal("expected one login link after binding")
-					}
+					require.True(t, ok, "expected a login link")
+					require.NotEmpty(t, addr, "printed login link before binding")
+					require.Empty(t, printedURL, "printed more than one login link")
 					printedURL = strings.TrimSuffix(raw, "\n")
 					visit(printedURL)
 				}
 			})
 			exchanges := 0
 			transport := oauthTestTransport(func(r *http.Request) (*http.Response, error) {
+				// Runs inside RoundTrip, so failures are reported with assert.
 				exchanges++
 				form := oauthTestForm(t, r)
 				verifier := form.Get("code_verifier")
 				hash := sha256.Sum256([]byte(verifier))
-				if len(verifier) < 43 || len(verifier) > 128 || base64.RawURLEncoding.EncodeToString(hash[:]) != challenge || strings.Contains(output, verifier) {
-					t.Fatal("invalid or exposed PKCE verifier")
+				assert.GreaterOrEqual(t, len(verifier), 43, "PKCE verifier too short")
+				assert.LessOrEqual(t, len(verifier), 128, "PKCE verifier too long")
+				assert.Equal(t, challenge, base64.RawURLEncoding.EncodeToString(hash[:]),
+					"PKCE verifier does not match the challenge")
+				assert.NotContains(t, output, verifier, "PKCE verifier exposed in CLI output")
+				want := url.Values{
+					"client_id":     {"test-app"},
+					"grant_type":    {"authorization_code"},
+					"code":          {"secret-code"},
+					"redirect_uri":  {redirect},
+					"code_verifier": {verifier},
 				}
-				want := url.Values{"client_id": {"test-app"}, "grant_type": {"authorization_code"}, "code": {"secret-code"}, "redirect_uri": {redirect}, "code_verifier": {verifier}}
-				if !reflect.DeepEqual(form, want) {
-					t.Fatal("incorrect authorization exchange form")
-				}
+				assert.Equal(t, want, form, "incorrect authorization exchange form")
 				return oauthTestResponse(200, `{"token_type":"Bearer","access_token":"secret-access","refresh_token":"secret-refresh","expires_in":3600}`), nil
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			err := oauthLoginWith(ctx, out, "test-app", listen, transport)
-			if strings.Contains(output, "secret") {
-				t.Fatal("secret in CLI output")
-			}
+			require.NotContains(t, output, "secret", "secret in CLI output")
 			if tc.denied {
-				if err == nil || strings.Contains(err.Error(), "secret") || exchanges != 0 {
-					t.Fatal("invalid denial handling")
-				}
-				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-					t.Fatal("unexpected credential after denial")
-				}
+				require.Error(t, err, "denied login succeeded")
+				require.NotContains(t, err.Error(), "secret")
+				require.Zero(t, exchanges, "exchanged a code after denial")
+				_, err = os.Stat(path)
+				require.ErrorIs(t, err, os.ErrNotExist, "unexpected credential after denial")
 				return
 			}
-			if err != nil || exchanges != 1 {
-				t.Fatalf("login: %v (exchanges %d)", err, exchanges)
-			}
-			if !strings.HasSuffix(output, "Logged in to Spotify.\n") {
-				t.Fatal("no login confirmation")
-			}
-			if tok, err := oauthTokenWith(ctx, oauthTestTransport(func(*http.Request) (*http.Response, error) {
-				t.Fatal("fresh credential triggered network request")
+			require.NoError(t, err)
+			require.Equal(t, 1, exchanges)
+			require.True(t, strings.HasSuffix(output, "Logged in to Spotify.\n"), "no login confirmation")
+			noNetwork := oauthTestTransport(func(*http.Request) (*http.Response, error) {
+				assert.Fail(t, "fresh credential triggered network request")
 				return nil, nil
-			})); err != nil || tok != "secret-access" {
-				t.Fatalf("cached token: %v", err)
-			}
+			})
+			tok, err := oauthTokenWith(ctx, noNetwork)
+			require.NoError(t, err, "cached token")
+			require.Equal(t, "secret-access", tok)
 			for p, mode := range map[string]os.FileMode{path: 0600, filepath.Dir(path): 0700} {
 				info, err := os.Stat(p)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if runtime.GOOS != "windows" && info.Mode().Perm() != mode {
-					t.Fatalf("mode = %o, want %o", info.Mode().Perm(), mode)
+				require.NoError(t, err)
+				if runtime.GOOS != "windows" {
+					require.Equal(t, mode, info.Mode().Perm(), "mode of %s", p)
 				}
 			}
 		})
@@ -217,13 +217,10 @@ func TestOAuthLoginPKCE(t *testing.T) {
 func TestOAuthLoginUnavailableAndCanceled(t *testing.T) {
 	var out bytes.Buffer
 	ctx := context.Background()
-	if err := Login(ctx, &out, " "); err == nil || !strings.Contains(err.Error(), "SPOTPLAY_CLIENT_ID") {
-		t.Fatal("missing client ID not diagnosed")
-	}
+	require.ErrorContains(t, Login(ctx, &out, " "), "SPOTPLAY_CLIENT_ID")
 	busy := func(string, string) (net.Listener, error) { return nil, errors.New("port in use") }
-	if err := oauthLoginWith(ctx, &out, "test-app", busy, nil); err == nil || out.Len() != 0 {
-		t.Fatal("printed URL without listener")
-	}
+	require.Error(t, oauthLoginWith(ctx, &out, "test-app", busy, nil), "logged in without listener")
+	require.Empty(t, out.String(), "printed URL without listener")
 	var addr string
 	listen := func(string, string) (net.Listener, error) {
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -235,19 +232,13 @@ func TestOAuthLoginUnavailableAndCanceled(t *testing.T) {
 	r, w := io.Pipe()
 	r.Close()
 	defer w.Close()
-	if err := oauthLoginWith(ctx, w, "test-app", listen, nil); err == nil || !strings.Contains(err.Error(), "print login URL") {
-		t.Fatal("failed to diagnose an unwritable output")
-	}
+	require.ErrorContains(t, oauthLoginWith(ctx, w, "test-app", listen, nil), "print login URL")
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	err := oauthLoginWith(ctx, oauthTestOutput(func(string) { cancel() }), "test-app", listen, nil)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("login cancellation: %v", err)
-	}
+	require.ErrorIs(t, err, context.Canceled)
 	ln, err := net.Listen("tcp4", addr)
-	if err != nil {
-		t.Fatalf("listener not released: %v", err)
-	}
+	require.NoError(t, err, "listener not released")
 	ln.Close()
 }
 
@@ -257,17 +248,17 @@ func TestOAuthRefresh(t *testing.T) {
 			path := oauthTestHome(t)
 			t.Setenv("SPOTPLAY_CLIENT_ID", "")
 			cred := oauthCredential{ClientID: "stored-id", AccessToken: "old", RefreshToken: "original", ExpiresAt: time.Now().Add(10 * time.Second)}
-			if err := oauthStore(cred); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, oauthStore(cred))
 			before, err := os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			transport := oauthTestTransport(func(r *http.Request) (*http.Response, error) {
-				if !reflect.DeepEqual(oauthTestForm(t, r), url.Values{"grant_type": {"refresh_token"}, "client_id": {"stored-id"}, "refresh_token": {"original"}}) {
-					t.Fatal("invalid refresh request")
+				// Runs inside RoundTrip, so failures are reported with assert.
+				want := url.Values{
+					"grant_type":    {"refresh_token"},
+					"client_id":     {"stored-id"},
+					"refresh_token": {"original"},
 				}
+				assert.Equal(t, want, oauthTestForm(t, r), "invalid refresh request")
 				extra := ""
 				if rotate {
 					extra = `,"refresh_token":"replacement"`
@@ -275,31 +266,24 @@ func TestOAuthRefresh(t *testing.T) {
 				return oauthTestResponse(200, `{"access_token":"new","token_type":"Bearer","expires_in":3600`+extra+"}"), nil
 			})
 			tok, err := oauthTokenWith(context.Background(), transport)
-			if err != nil || tok != "new" {
-				t.Fatalf("refresh: %v", err)
-			}
+			require.NoError(t, err, "refresh")
+			require.Equal(t, "new", tok)
 			after, err := os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if os.SameFile(before, after) {
-				t.Error("credential rewritten in place")
-			}
+			require.NoError(t, err)
+			assert.False(t, os.SameFile(before, after), "credential rewritten in place")
 			got, err := oauthLoad()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			wantRefresh := "original"
 			if rotate {
 				wantRefresh = "replacement"
 			}
-			if got.ClientID != "stored-id" || got.AccessToken != "new" || got.RefreshToken != wantRefresh || time.Until(got.ExpiresAt) < 59*time.Minute {
-				t.Error("refreshed credential not persisted correctly")
-			}
+			assert.Equal(t, "stored-id", got.ClientID)
+			assert.Equal(t, "new", got.AccessToken)
+			assert.Equal(t, wantRefresh, got.RefreshToken)
+			assert.GreaterOrEqual(t, time.Until(got.ExpiresAt), 59*time.Minute)
 			entries, err := os.ReadDir(filepath.Dir(path))
-			if err != nil || len(entries) != 1 {
-				t.Fatal("unexpected files after refresh")
-			}
+			require.NoError(t, err)
+			require.Len(t, entries, 1, "unexpected files after refresh")
 		})
 	}
 }
@@ -307,13 +291,9 @@ func TestOAuthRefresh(t *testing.T) {
 func TestOAuthExchangeFailure(t *testing.T) {
 	path := oauthTestHome(t)
 	cred := oauthCredential{ClientID: "stored", AccessToken: "secret-old", RefreshToken: "secret-refresh", ExpiresAt: time.Now().Add(-time.Hour)}
-	if err := oauthStore(cred); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, oauthStore(cred))
 	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -325,60 +305,46 @@ func TestOAuthExchangeFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := 0
 			tok, err := oauthTokenWith(context.Background(), oauthTestTransport(func(r *http.Request) (*http.Response, error) {
+				// Runs inside RoundTrip, so failures are reported with assert.
 				requests++
-				if requests != 1 {
-					t.Fatal("followed redirect with credentials")
-				}
+				assert.Equal(t, 1, requests, "followed redirect with credentials")
 				r.Body.Close()
 				resp := oauthTestResponse(tc.status, tc.body)
 				resp.Header.Set("Location", "https://example.invalid/secret-location")
 				return resp, nil
 			}))
-			if tok != "" || err == nil || strings.Contains(err.Error(), "secret") || requests != 1 {
-				t.Fatal("token failure not handled privately")
-			}
+			require.Empty(t, tok)
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), "secret", "token failure not handled privately")
+			require.Equal(t, 1, requests)
 			after, err := os.ReadFile(path)
-			if err != nil || !bytes.Equal(before, after) {
-				t.Fatal("failed refresh altered saved credential")
-			}
+			require.NoError(t, err)
+			require.Equal(t, before, after, "failed refresh altered saved credential")
 		})
 	}
 }
 
 func TestOAuthLogout(t *testing.T) {
 	path := oauthTestHome(t)
-	if err := Logout(io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Token(context.Background()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("expected missing credential")
-	}
-	if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("created directory without credential")
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, Logout(io.Discard))
+	_, err := Token(context.Background())
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(filepath.Dir(path))
+	require.ErrorIs(t, err, os.ErrNotExist, "created directory without credential")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	other := filepath.Join(filepath.Dir(path), "keep")
 	for _, p := range []string{path, other} {
-		if err := os.WriteFile(p, []byte("secret-corrupt"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(p, []byte("secret-corrupt"), 0600))
 	}
-	if _, err := Token(context.Background()); err == nil || strings.Contains(err.Error(), "secret") {
-		t.Fatal("corrupt credential not handled privately")
-	}
+	_, err = Token(context.Background())
+	require.Error(t, err, "accepted a corrupt credential")
+	require.NotContains(t, err.Error(), "secret", "corrupt credential not handled privately")
 	for range 2 {
-		if err := Logout(io.Discard); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, Logout(io.Discard))
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("credential still exists")
-	}
-	if _, err := os.Stat(other); err != nil {
-		t.Fatal("unrelated file removed")
-	}
+	_, err = os.Stat(path)
+	require.ErrorIs(t, err, os.ErrNotExist, "credential still exists")
+	require.FileExists(t, other, "unrelated file removed")
 }
 
 func TestOAuthUnsafeStorage(t *testing.T) {
@@ -388,48 +354,29 @@ func TestOAuthUnsafeStorage(t *testing.T) {
 	path := oauthTestHome(t)
 	dir := filepath.Dir(path)
 	outside := t.TempDir()
-	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
-		t.Fatal(err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0700))
+	require.NoError(t, os.Symlink(outside, dir))
+	cred := oauthCredential{
+		ClientID:     "app",
+		AccessToken:  "test-access",
+		RefreshToken: "test-refresh",
+		ExpiresAt:    time.Now().Add(time.Hour),
 	}
-	if err := os.Symlink(outside, dir); err != nil {
-		t.Fatal(err)
-	}
-	cred := oauthCredential{ClientID: "app", AccessToken: "test-access", RefreshToken: "test-refresh", ExpiresAt: time.Now().Add(time.Hour)}
-	if err := oauthStore(cred); err == nil {
-		t.Fatal("stored credential through directory symlink")
-	}
-	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
-		t.Fatal("wrote outside config directory")
-	}
-	if err := os.Remove(dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := oauthStore(cred); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Token(context.Background()); err == nil {
-		t.Fatal("accepted readable-by-others credential")
-	}
-	if err := os.Chmod(path, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.Error(t, oauthStore(cred), "stored credential through directory symlink")
+	entries, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	require.Empty(t, entries, "wrote outside config directory")
+	require.NoError(t, os.Remove(dir))
+	require.NoError(t, oauthStore(cred))
+	require.NoError(t, os.Chmod(path, 0644))
+	_, err = Token(context.Background())
+	require.Error(t, err, "accepted readable-by-others credential")
+	require.NoError(t, os.Chmod(path, 0600))
 	target := filepath.Join(dir, "other.json")
-	if err := os.Rename(path, target); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Token(context.Background()); err == nil {
-		t.Fatal("loaded credential through file symlink")
-	}
-	if err := Logout(io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(target); err != nil {
-		t.Fatal("logout removed symlink target")
-	}
+	require.NoError(t, os.Rename(path, target))
+	require.NoError(t, os.Symlink(target, path))
+	_, err = Token(context.Background())
+	require.Error(t, err, "loaded credential through file symlink")
+	require.NoError(t, Logout(io.Discard))
+	require.FileExists(t, target, "logout removed symlink target")
 }

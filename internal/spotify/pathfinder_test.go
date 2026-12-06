@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"spotplay/internal/testutil"
 )
 
@@ -20,11 +23,10 @@ const (
 	fixtureNewList   = "spotify:playlist:5rpIqCVAUNK5QJJNkmONvI"
 )
 
+// writeJSON runs inside HTTP handlers, so it must not stop the test goroutine.
 func writeJSON(t *testing.T, w http.ResponseWriter, payload any) {
 	t.Helper()
-	if err := json.NewEncoder(w).Encode(payload); err != nil {
-		t.Fatal(err)
-	}
+	assert.NoError(t, json.NewEncoder(w).Encode(payload))
 }
 
 func pfFixtureServer(t *testing.T, handler http.HandlerFunc) *http.Client {
@@ -41,20 +43,16 @@ func pfTracksPage(items ...any) map[string]any {
 
 func TestCatalogSearchTracks(t *testing.T) {
 	client := pfFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer fixture-token" {
-			t.Error("wrong method or token")
-		}
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "Bearer fixture-token", r.Header.Get("Authorization"))
 		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatal(err)
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+			return
 		}
-		if body["operationName"] != "searchTracks" {
-			t.Errorf("operation = %v", body["operationName"])
-		}
+		assert.Equal(t, "searchTracks", body["operationName"])
 		vars := body["variables"].(map[string]any)
-		if vars["searchTerm"] != "one more time" || vars["limit"] != float64(3) {
-			t.Errorf("variables = %v", vars)
-		}
+		assert.Equal(t, "one more time", vars["searchTerm"])
+		assert.Equal(t, float64(3), vars["limit"])
 		writeJSON(t, w, pfTracksPage(
 			map[string]any{"item": map[string]any{"data": map[string]any{
 				"uri": fixtureTrackURI, "name": "One More Time",
@@ -69,31 +67,20 @@ func TestCatalogSearchTracks(t *testing.T) {
 		))
 	})
 	r, err := testutil.BuildRequest([]string{"search", "--limit", "3", "one more time"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	data, err := callCatalog(context.Background(), client, "fixture-token", r)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var page struct {
 		Tracks struct {
 			Items []map[string]any `json:"items"`
 		} `json:"tracks"`
 	}
-	if err := json.Unmarshal(data, &page); err != nil {
-		t.Fatal(err)
-	}
-	if len(page.Tracks.Items) != 2 {
-		t.Fatalf("items = %d", len(page.Tracks.Items))
-	}
+	require.NoError(t, json.Unmarshal(data, &page))
+	require.Len(t, page.Tracks.Items, 2)
 	first := page.Tracks.Items[0]
-	if first["name"] != "One More Time" || first["uri"] != fixtureTrackURI {
-		t.Errorf("first item = %v", first)
-	}
-	if _, ok := first["duration_ms"].(float64); !ok {
-		t.Errorf("duration not mapped: %v", first)
-	}
+	assert.Equal(t, "One More Time", first["name"])
+	assert.Equal(t, fixtureTrackURI, first["uri"])
+	assert.IsType(t, float64(0), first["duration_ms"], "duration not mapped: %v", first)
 }
 
 func TestCatalogLibraryAndContains(t *testing.T) {
@@ -123,44 +110,26 @@ func TestCatalogLibraryAndContains(t *testing.T) {
 			}}}}})
 			return
 		}
-		t.Errorf("unexpected operation %v", body["operationName"])
+		assert.Failf(t, "unexpected operation", "%v", body["operationName"])
 	})
 	ctx := context.Background()
 	r, err := testutil.BuildRequest([]string{"playlist", "list", "--limit", "5"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	data, err := callCatalog(ctx, client, "fixture-token", r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "Mine") {
-		t.Fatalf("playlist page: %s", data)
-	}
+	require.NoError(t, err)
+	require.Contains(t, string(data), "Mine", "playlist page")
 
 	r, err = testutil.BuildRequest([]string{"library", "list", "--limit", "5"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	data, err = callCatalog(ctx, client, "fixture-token", r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "Liked") {
-		t.Fatalf("library page: %s", data)
-	}
+	require.NoError(t, err)
+	require.Contains(t, string(data), "Liked", "library page")
 
 	r, err = testutil.BuildRequest([]string{"library", "contains", fixtureTrackURI, fixtureAlbumURI})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	data, err = callCatalog(ctx, client, "fixture-token", r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != "[true,false]" {
-		t.Fatalf("contains: %s", data)
-	}
+	require.NoError(t, err)
+	require.Equal(t, "[true,false]", string(data))
 }
 
 func TestCatalogPlaylistWriteCycle(t *testing.T) {
@@ -176,9 +145,7 @@ func TestCatalogPlaylistWriteCycle(t *testing.T) {
 		case "addToPlaylist":
 			added = true
 			vars := body["variables"].(map[string]any)
-			if vars["playlistUri"] != "spotify:playlist:"+fixturePlaylist {
-				t.Errorf("add vars = %v", vars)
-			}
+			assert.Equal(t, "spotify:playlist:"+fixturePlaylist, vars["playlistUri"])
 			writeJSON(t, w, map[string]any{"data": map[string]any{"addItemsToPlaylist": map[string]any{"__typename": "AddItemsToPlaylistPayload"}}})
 		case "fetchPlaylistContents":
 			writeJSON(t, w, map[string]any{"data": map[string]any{"playlistV2": map[string]any{"content": map[string]any{"items": []any{
@@ -187,45 +154,29 @@ func TestCatalogPlaylistWriteCycle(t *testing.T) {
 		case "removeFromPlaylist":
 			removed = true
 			vars := body["variables"].(map[string]any)
-			uids, _ := vars["uids"].([]any)
-			if len(uids) != 1 || uids[0] != "u9" {
-				t.Errorf("remove uids = %v", vars["uids"])
-			}
+			assert.Equal(t, []any{"u9"}, vars["uids"])
 			writeJSON(t, w, map[string]any{"data": map[string]any{"removeItemsFromPlaylist": map[string]any{"__typename": "RemoveItemsFromPlaylistPayload"}}})
 		default:
-			t.Errorf("unexpected operation %v", body["operationName"])
+			assert.Failf(t, "unexpected operation", "%v", body["operationName"])
 		}
 	})
 	ctx := context.Background()
 	r, err := testutil.BuildRequest([]string{"playlist", "add", fixturePlaylist, fixtureTrackURI})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := callCatalog(ctx, client, "fixture-token", r); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = callCatalog(ctx, client, "fixture-token", r)
+	require.NoError(t, err)
 	r, err = testutil.BuildRequest([]string{"playlist", "remove", fixturePlaylist, fixtureTrackURI})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := callCatalog(ctx, client, "fixture-token", r); err != nil {
-		t.Fatal(err)
-	}
-	if !added || !removed {
-		t.Fatalf("add=%v remove=%v", added, removed)
-	}
+	require.NoError(t, err)
+	_, err = callCatalog(ctx, client, "fixture-token", r)
+	require.NoError(t, err)
+	require.True(t, added, "addToPlaylist not sent")
+	require.True(t, removed, "removeFromPlaylist not sent")
 
 	r, err = testutil.BuildRequest([]string{"playlist", "create", "Fresh"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	data, err := callCatalog(ctx, client, "fixture-token", r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), fixtureNewList) {
-		t.Fatalf("create: %s", data)
-	}
+	require.NoError(t, err)
+	require.Contains(t, string(data), fixtureNewList)
 }
 
 func TestCatalogSearchError(t *testing.T) {
@@ -234,13 +185,9 @@ func TestCatalogSearchError(t *testing.T) {
 		io.WriteString(w, "{\"errors\":[{\"message\":\"Unknown operation\"}]}")
 	})
 	r, err := testutil.BuildRequest([]string{"search", "x"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_, err = callCatalog(context.Background(), client, "fixture-token", r)
-	if err == nil || !strings.Contains(err.Error(), "Unknown operation") {
-		t.Fatalf("error: %v", err)
-	}
+	require.ErrorContains(t, err, "Unknown operation")
 }
 
 func TestCatalogSearchQueryEncoding(t *testing.T) {
@@ -248,16 +195,11 @@ func TestCatalogSearchQueryEncoding(t *testing.T) {
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
 		vars := body["variables"].(map[string]any)
-		if vars["searchTerm"] != "A & B" {
-			t.Errorf("searchTerm = %v", vars["searchTerm"])
-		}
+		assert.Equal(t, "A & B", vars["searchTerm"])
 		writeJSON(t, w, pfTracksPage())
 	})
 	r, err := testutil.BuildRequest([]string{"search", "A", "&", "B"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := callCatalog(context.Background(), client, "fixture-token", r); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = callCatalog(context.Background(), client, "fixture-token", r)
+	require.NoError(t, err)
 }

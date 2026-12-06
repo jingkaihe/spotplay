@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"spotplay/internal/testutil"
 )
 
@@ -44,26 +47,18 @@ func TestPlayerRequest(t *testing.T) {
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			r, err := testutil.BuildRequest(strings.Fields(tc.command))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if r.Method != tc.method || r.Path != tc.path || r.View != tc.view {
-				t.Errorf("got %s %s (%s); want %s %s (%s)", r.Method, r.Path, r.View, tc.method, tc.path, tc.view)
-			}
-			if got := r.Query.Encode(); got != tc.query {
-				t.Errorf("query = %q; want %q", got, tc.query)
-			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.method, r.Method)
+			assert.Equal(t, tc.path, r.Path)
+			assert.Equal(t, tc.view, r.View)
+			assert.Equal(t, tc.query, r.Query.Encode())
 			var body string // An absent body is distinct from JSON null or {}.
 			if r.Body != nil {
 				b, err := json.Marshal(r.Body)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				body = string(b)
 			}
-			if body != tc.body {
-				t.Errorf("body = %q; want %q", body, tc.body)
-			}
+			assert.Equal(t, tc.body, body)
 		})
 	}
 }
@@ -99,9 +94,8 @@ func TestPlayerRequestErrors(t *testing.T) {
 		{[]string{"queue", "add", "spotify:album:4uLU6hMCjMI75M1A2tKUQC"}, "queue add:"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			if _, err := testutil.BuildRequest(tc.args); err == nil || !strings.Contains(err.Error(), tc.hint) {
-				t.Errorf("error = %v; want a hint containing %q", err, tc.hint)
-			}
+			_, err := testutil.BuildRequest(tc.args)
+			assert.ErrorContains(t, err, tc.hint)
 		})
 	}
 }
