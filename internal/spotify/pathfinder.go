@@ -4,12 +4,14 @@ package spotify
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -232,55 +234,133 @@ func (c *pfClient) searchItems(raw objectMap, section string) []objectMap {
 	return out
 }
 
-// pfTrackItem maps a pathfinder entity to the Web API item shape Render expects.
+// pfTrackItem maps a pathfinder entity to the Web API item shape Render
+// expects. Fields the entity lacks are omitted rather than zeroed. playcount
+// is not a Web API field; only the web player's catalog reports it.
 func pfTrackItem(d objectMap) objectMap {
 	if d == nil || d["uri"] == nil {
 		return nil
 	}
 	uri := text(d["uri"])
-	item := objectMap{"uri": uri, "name": text(d["name"])}
-	var artists []objectMap
-	artistList := array(d["artists"])
-	if artistList == nil {
-		artistList = array(object(d["artists"])["items"])
-	}
-	for _, a := range artistList {
-		if name := text(object(object(a)["profile"])["name"]); name != "" {
-			artists = append(artists, objectMap{"name": name})
-		}
-	}
+	item := pfEntityRef(uri)
+	item["name"] = text(d["name"])
 	if item["name"] == "" {
 		item["name"] = text(object(d["profile"])["name"])
 	}
-	if artists != nil {
+	if artists := pfArtists(d); artists != nil {
 		item["artists"] = artists
 	}
 	if album := object(d["albumOfTrack"]); album != nil {
-		a := objectMap{"name": text(album["name"])}
-		var albumArtists []objectMap
-		for _, ar := range array(object(album["artists"])["items"]) {
-			if name := text(object(object(ar)["profile"])["name"]); name != "" {
-				albumArtists = append(albumArtists, objectMap{"name": name})
-			}
+		a := pfEntityRef(text(album["uri"]))
+		if name := text(album["name"]); name != "" {
+			a["name"] = name
 		}
-		if albumArtists != nil {
-			a["artists"] = albumArtists
+		if artists := pfArtists(album); artists != nil {
+			a["artists"] = artists
+		}
+		if images := pfImages(album); images != nil {
+			a["images"] = images
 		}
 		item["album"] = a
 	}
-	if v := object(d["duration"]); v != nil {
+	if images := pfImages(d); images != nil {
+		item["images"] = images
+	}
+	for _, key := range []string{"duration", "trackDuration"} {
+		v := object(d[key])
 		if ms, ok := playerNumber(v["milliseconds"], v["totalMilliseconds"]); ok {
 			item["duration_ms"] = ms
+			break
 		}
-	} else if v := object(d["trackDuration"]); v != nil {
-		if ms, ok := playerNumber(v["milliseconds"], v["totalMilliseconds"]); ok {
-			item["duration_ms"] = ms
-		}
+	}
+	if label := text(object(d["contentRating"])["label"]); label != "" {
+		item["explicit"] = label == "EXPLICIT"
+	}
+	if playable, ok := object(d["playability"])["playable"].(bool); ok {
+		item["is_playable"] = playable
+	}
+	if plays, ok := playerNumber(d["playcount"]); ok {
+		item["playcount"] = plays
 	}
 	if publisher := text(d["publisher"]); publisher != "" {
 		item["show"] = objectMap{"name": publisher}
 	}
 	return item
+}
+
+// pfEntityRef returns the uri, id and type of a well-formed Spotify URI, or
+// just the URI (possibly empty) otherwise.
+func pfEntityRef(uri string) objectMap {
+	ref := objectMap{}
+	if uri == "" {
+		return ref
+	}
+	ref["uri"] = uri
+	parts := strings.Split(uri, ":")
+	if len(parts) == 3 && parts[0] == "spotify" && parts[1] != "" && parts[2] != "" {
+		ref["type"], ref["id"] = parts[1], parts[2]
+	}
+	return ref
+}
+
+// pfImages maps an entity's artwork to Web API images, largest first. Albums,
+// shows and episodes use coverArt, artists an avatar, and playlists a list of
+// image sets of which the first is the cover.
+func pfImages(d objectMap) []objectMap {
+	art := object(d["coverArt"])
+	if art == nil {
+		art = object(object(d["visuals"])["avatarImage"])
+	}
+	if sets := array(object(d["images"])["items"]); art == nil && len(sets) > 0 {
+		art = object(sets[0])
+	}
+	var images []objectMap
+	for _, v := range array(art["sources"]) {
+		s := object(v)
+		url := text(s["url"])
+		if !strings.HasPrefix(url, "https://") {
+			continue
+		}
+		image := objectMap{"url": url}
+		for _, key := range []string{"height", "width"} {
+			if n, ok := playerNumber(s[key]); ok {
+				image[key] = n
+			}
+		}
+		images = append(images, image)
+	}
+	slices.SortStableFunc(images, func(a, b objectMap) int {
+		wa, _ := a["width"].(int64)
+		wb, _ := b["width"].(int64)
+		return cmp.Compare(wb, wa)
+	})
+	return images
+}
+
+// pfArtists reads the artist list from any of the shapes pathfinder uses:
+// a bare array, an {items} page, or getTrack's firstArtist/otherArtists split.
+func pfArtists(d objectMap) []objectMap {
+	var raw []any
+	if list := array(d["artists"]); list != nil {
+		raw = list
+	} else {
+		raw = array(object(d["artists"])["items"])
+	}
+	for _, key := range []string{"firstArtist", "otherArtists"} {
+		raw = append(raw, array(object(d[key])["items"])...)
+	}
+	var artists []objectMap
+	for _, v := range raw {
+		a := object(v)
+		name := text(object(a["profile"])["name"])
+		if name == "" {
+			continue
+		}
+		artist := pfEntityRef(text(a["uri"]))
+		artist["name"] = name
+		artists = append(artists, artist)
+	}
+	return artists
 }
 
 func (c *pfClient) library(ctx context.Context, r commands.Request) ([]byte, error) {
@@ -541,10 +621,9 @@ func (c *pfClient) playlistCreate(ctx context.Context, r commands.Request) ([]by
 			return nil, fmt.Errorf("playlist created but could not publish it: %w", err)
 		}
 	}
-	return json.Marshal(objectMap{
-		"uri":  created.URI,
-		"name": name,
-	})
+	out := pfEntityRef(created.URI)
+	out["name"] = name
+	return json.Marshal(out)
 }
 
 func (c *pfClient) playlistAdd(ctx context.Context, r commands.Request) ([]byte, error) {

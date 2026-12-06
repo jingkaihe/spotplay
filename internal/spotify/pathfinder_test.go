@@ -56,9 +56,22 @@ func TestCatalogSearchTracks(t *testing.T) {
 		writeJSON(t, w, pfTracksPage(
 			map[string]any{"item": map[string]any{"data": map[string]any{
 				"uri": fixtureTrackURI, "name": "One More Time",
-				"artists":      map[string]any{"items": []any{map[string]any{"profile": map[string]any{"name": "Daft Punk"}}}},
-				"albumOfTrack": map[string]any{"name": "Discovery"},
-				"duration":     map[string]any{"milliseconds": 320000},
+				"artists": map[string]any{"items": []any{map[string]any{
+					"uri":     "spotify:artist:4tZwfgrHOc3mvqYlEYSvVi",
+					"profile": map[string]any{"name": "Daft Punk"},
+				}}},
+				"albumOfTrack": map[string]any{
+					"name": "Discovery",
+					"uri":  fixtureAlbumURI,
+					"coverArt": map[string]any{"sources": []any{
+						map[string]any{"url": "https://i.scdn.co/image/small", "height": 64, "width": 64},
+						map[string]any{"url": "javascript:alert(1)", "height": 900, "width": 900},
+						map[string]any{"url": "https://i.scdn.co/image/large", "height": 640, "width": 640},
+					}},
+				},
+				"duration":      map[string]any{"totalMilliseconds": 320000},
+				"contentRating": map[string]any{"label": "EXPLICIT"},
+				"playability":   map[string]any{"playable": true},
 			}}},
 			map[string]any{"item": map[string]any{"data": map[string]any{
 				"uri": fixtureTrackURI2, "name": "Other",
@@ -80,7 +93,67 @@ func TestCatalogSearchTracks(t *testing.T) {
 	first := page.Tracks.Items[0]
 	assert.Equal(t, "One More Time", first["name"])
 	assert.Equal(t, fixtureTrackURI, first["uri"])
-	assert.IsType(t, float64(0), first["duration_ms"], "duration not mapped: %v", first)
+	assert.Equal(t, "3n3Ppam7vgaVa1iaRUc9Lp", first["id"])
+	assert.Equal(t, "track", first["type"])
+	assert.Equal(t, float64(320000), first["duration_ms"])
+	assert.Equal(t, true, first["explicit"])
+	assert.Equal(t, true, first["is_playable"])
+	assert.Equal(t, []any{map[string]any{
+		"name": "Daft Punk",
+		"uri":  "spotify:artist:4tZwfgrHOc3mvqYlEYSvVi",
+		"id":   "4tZwfgrHOc3mvqYlEYSvVi",
+		"type": "artist",
+	}}, first["artists"])
+	assert.Equal(t, map[string]any{
+		"name": "Discovery",
+		"uri":  fixtureAlbumURI,
+		"id":   "4aawyAB9vmqN3uQ7FjRGTy",
+		"type": "album",
+		"images": []any{
+			map[string]any{"url": "https://i.scdn.co/image/large", "height": float64(640), "width": float64(640)},
+			map[string]any{"url": "https://i.scdn.co/image/small", "height": float64(64), "width": float64(64)},
+		},
+	}, first["album"])
+	// Absent catalog fields stay absent instead of reading as false or zero.
+	second := page.Tracks.Items[1]
+	for _, key := range []string{"explicit", "is_playable", "playcount", "album", "duration_ms"} {
+		assert.NotContains(t, second, key)
+	}
+}
+
+func TestCatalogTrackItemFromGetTrack(t *testing.T) {
+	// getTrack splits artists and reports play counts as decimal strings.
+	item := pfTrackItem(objectMap{
+		"uri":          fixtureTrackURI,
+		"name":         "One More Time",
+		"playcount":    "449250392",
+		"firstArtist":  objectMap{"items": []any{objectMap{"uri": "spotify:artist:a", "profile": objectMap{"name": "Lead"}}}},
+		"otherArtists": objectMap{"items": []any{objectMap{"profile": objectMap{"name": "Guest"}}}},
+		"albumOfTrack": objectMap{"uri": "not-a-uri"},
+	})
+	require.NotNil(t, item)
+	assert.Equal(t, int64(449250392), item["playcount"])
+	assert.Equal(t, []objectMap{
+		{"name": "Lead", "uri": "spotify:artist:a", "id": "a", "type": "artist"},
+		{"name": "Guest"},
+	}, item["artists"])
+	assert.Equal(t, objectMap{"uri": "not-a-uri"}, item["album"])
+}
+
+func TestCatalogEntityImages(t *testing.T) {
+	sources := func(url string) objectMap {
+		return objectMap{"sources": []any{objectMap{"url": url}}}
+	}
+	for name, entity := range map[string]objectMap{
+		"album":    {"coverArt": sources("https://img/album")},
+		"artist":   {"visuals": objectMap{"avatarImage": sources("https://img/artist")}},
+		"playlist": {"images": objectMap{"items": []any{sources("https://img/playlist"), sources("https://img/other")}}},
+	} {
+		entity["uri"] = "spotify:" + name + ":x"
+		item := pfTrackItem(entity)
+		require.NotNil(t, item, name)
+		assert.Equal(t, []objectMap{{"url": "https://img/" + name}}, item["images"], name)
+	}
 }
 
 func TestCatalogLibraryAndContains(t *testing.T) {
@@ -176,7 +249,14 @@ func TestCatalogPlaylistWriteCycle(t *testing.T) {
 	require.NoError(t, err)
 	data, err := callCatalog(ctx, client, "fixture-token", r)
 	require.NoError(t, err)
-	require.Contains(t, string(data), fixtureNewList)
+	var created map[string]any
+	require.NoError(t, json.Unmarshal(data, &created))
+	assert.Equal(t, map[string]any{
+		"uri":  fixtureNewList,
+		"id":   "5rpIqCVAUNK5QJJNkmONvI",
+		"type": "playlist",
+		"name": "Fresh",
+	}, created)
 }
 
 func TestCatalogSearchError(t *testing.T) {
