@@ -202,7 +202,7 @@ func (m model) infoLines(width int) []string {
 	if pb == nil || pb.Item == nil {
 		return []string{
 			s.title.Render("Nothing playing"),
-			s.muted.Render("Start Spotify on a device, or press d to choose one."),
+			s.muted.Render("Start Spotify on a device, or press D to choose one."),
 		}
 	}
 	it := pb.Item

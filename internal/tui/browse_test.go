@@ -367,6 +367,16 @@ func TestListScrollsWithTheCursor(t *testing.T) {
 	assert.NotContains(t, view, "Track 1  ")
 	h.press("g")
 	assert.Contains(t, h.view(), "Track 1  ")
+
+	// u and d move half a page, as in vim.
+	half := rows / 2
+	h.press("d")
+	assert.Equal(t, half, h.m.view().current().cursor)
+	h.press("d", "d")
+	assert.Equal(t, 3*half, h.m.view().current().cursor)
+	h.press("u")
+	assert.Equal(t, 2*half, h.m.view().current().cursor)
+	assert.Equal(t, overlayNone, h.m.overlay, "d no longer opens the devices")
 	assert.Len(t, strings.Split(h.m.View().Content, "\n"), 32)
 }
 

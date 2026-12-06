@@ -23,6 +23,8 @@ type keyMap struct {
 	Down      key.Binding
 	PageUp    key.Binding
 	PageDown  key.Binding
+	HalfUp    key.Binding
+	HalfDown  key.Binding
 	Top       key.Binding
 	Bottom    key.Binding
 	Choose    key.Binding
@@ -52,7 +54,7 @@ func defaultKeyMap() keyMap {
 		VolUp:     key.NewBinding(key.WithKeys("+", "="), key.WithHelp("+", "volume up")),
 		Shuffle:   key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "shuffle")),
 		Repeat:    key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "repeat")),
-		Devices:   key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "devices")),
+		Devices:   key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "devices")),
 		Refresh:   key.NewBinding(key.WithKeys("R", "ctrl+r"), key.WithHelp("R", "refresh")),
 		Help:      key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help")),
 		Quit:      key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
@@ -61,32 +63,42 @@ func defaultKeyMap() keyMap {
 		Playlists: key.NewBinding(key.WithKeys("L"), key.WithHelp("L", "your playlists")),
 		Up:        key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),
 		Down:      key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
-		PageUp:    key.NewBinding(key.WithKeys("pgup", "ctrl+u"), key.WithHelp("pgup", "page up")),
-		PageDown:  key.NewBinding(key.WithKeys("pgdown", "ctrl+d"), key.WithHelp("pgdn", "page down")),
-		Top:       key.NewBinding(key.WithKeys("home", "g"), key.WithHelp("g", "first")),
-		Bottom:    key.NewBinding(key.WithKeys("end", "G"), key.WithHelp("G", "last")),
-		Choose:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "play/open")),
-		Enqueue:   key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "add to queue")),
-		Remove:    key.NewBinding(key.WithKeys("x", "delete"), key.WithHelp("x", "remove")),
-		Album:     key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "open album/podcast")),
-		Artist:    key.NewBinding(key.WithKeys("O"), key.WithHelp("O", "open artist")),
-		NextTab:   key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "next tab")),
-		PrevTab:   key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "previous tab")),
-		Back:      key.NewBinding(key.WithKeys("esc", "backspace"), key.WithHelp("esc", "back")),
+		PageUp:    key.NewBinding(key.WithKeys("pgup"), key.WithHelp("pgup", "page up")),
+		PageDown:  key.NewBinding(key.WithKeys("pgdown"), key.WithHelp("pgdn", "page down")),
+		// Like vim's ctrl+u and ctrl+d.
+		HalfUp:   key.NewBinding(key.WithKeys("u", "ctrl+u"), key.WithHelp("u", "half page up")),
+		HalfDown: key.NewBinding(key.WithKeys("d", "ctrl+d"), key.WithHelp("d", "half page down")),
+		Top:      key.NewBinding(key.WithKeys("home", "g"), key.WithHelp("g", "first")),
+		Bottom:   key.NewBinding(key.WithKeys("end", "G"), key.WithHelp("G", "last")),
+		Choose:   key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "play/open")),
+		Enqueue:  key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "add to queue")),
+		Remove:   key.NewBinding(key.WithKeys("x", "delete"), key.WithHelp("x", "remove")),
+		Album:    key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "open album/podcast")),
+		Artist:   key.NewBinding(key.WithKeys("O"), key.WithHelp("O", "open artist")),
+		NextTab:  key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "next tab")),
+		PrevTab:  key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "previous tab")),
+		Back:     key.NewBinding(key.WithKeys("esc", "backspace"), key.WithHelp("esc", "back")),
 
 		Yes:    key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "remove")),
 		No:     key.NewBinding(key.WithKeys("n", "esc"), key.WithHelp("n", "keep")),
 		Submit: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "search")),
 		Cancel: key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
-		Close:  key.NewBinding(key.WithKeys("esc", "d"), key.WithHelp("esc", "close")),
+		Close:  key.NewBinding(key.WithKeys("esc", "D"), key.WithHelp("esc", "close")),
 	}
 }
 
 func (k keyMap) FullHelp() [][]key.Binding {
+	// Pairs share a row to keep the columns short.
+	pair := func(keys, desc string) key.Binding {
+		return key.NewBinding(key.WithKeys(keys), key.WithHelp(keys, desc))
+	}
 	return [][]key.Binding{
 		{k.PlayPause, k.Next, k.Previous, k.SeekBack, k.SeekAhead, k.VolUp, k.VolDown, k.Shuffle, k.Repeat},
 		{k.Search, k.Playlists, k.Up, k.Down, k.Choose, k.Enqueue, k.Remove, k.Album, k.Artist},
-		{k.NextTab, k.Back, k.PageDown, k.Top, k.Bottom, k.Devices, k.Refresh, k.Help, k.Quit},
+		{
+			pair("u/d", "half page up/down"), pair("g/G", "first/last"), k.NextTab, k.Back,
+			k.Devices, k.Refresh, k.Help, k.Quit,
+		},
 	}
 }
 

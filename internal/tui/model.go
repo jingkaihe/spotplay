@@ -926,6 +926,8 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case key.Matches(msg, k.Close):
 			m.overlay = overlayNone
 			return m, nil
+		case key.Matches(msg, k.PageUp, k.PageDown, k.HalfUp, k.HalfDown, k.Top, k.Bottom):
+			return m, nil // Don't move the list hidden behind the picker.
 		}
 	case overlayHelp:
 		if key.Matches(msg, k.Help, k.Close) {
@@ -960,6 +962,10 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.moveCursor(-rows)
 	case key.Matches(msg, k.PageDown):
 		return m.moveCursor(rows)
+	case key.Matches(msg, k.HalfUp):
+		return m.moveCursor(-max(1, rows/2))
+	case key.Matches(msg, k.HalfDown):
+		return m.moveCursor(max(1, rows/2))
 	case key.Matches(msg, k.Top):
 		return m.moveCursor(-len(m.view().current().entries))
 	case key.Matches(msg, k.Bottom):

@@ -296,7 +296,7 @@ func TestNothingPlaying(t *testing.T) {
 	h := newHarness(t, &fakePlayer{}, nil)
 	view := h.view()
 	assert.Contains(t, view, "Nothing playing")
-	assert.Contains(t, view, "press d to choose one")
+	assert.Contains(t, view, "press D to choose one")
 	assert.Equal(t, 0, h.player.queueCalls)
 	assert.Equal(t, pollIdle, h.lastPoll())
 	assert.Equal(t, "spotplay", h.m.View().WindowTitle)
@@ -536,7 +536,7 @@ func TestDevicePicker(t *testing.T) {
 		{ID: "desk", Name: "Desk", Type: "Computer", Volume: 100},
 	}
 	h := newHarness(t, p, nil)
-	h.press("d")
+	h.press("D")
 	require.Equal(t, 1, p.devicesCalls)
 	assert.Equal(t, 1, h.m.deviceCursor, "starts at the active device")
 	view := h.view()
@@ -556,7 +556,12 @@ func TestDevicePicker(t *testing.T) {
 	assert.Equal(t, overlayNone, h.m.overlay)
 	assert.Contains(t, h.view(), "on Desk")
 
-	h.press("d", "esc")
+	h.press("D", "esc")
+	assert.Equal(t, overlayNone, h.m.overlay)
+	h.press("D", "d", "u", "G")
+	assert.Equal(t, overlayDevices, h.m.overlay, "paging keys don't close the picker")
+	assert.Zero(t, h.m.queueTab().cursor, "or move the list behind it")
+	h.press("D")
 	assert.Equal(t, overlayNone, h.m.overlay)
 }
 
