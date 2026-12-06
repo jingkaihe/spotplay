@@ -13,6 +13,7 @@ func AddCommands(root *cobra.Command, run func(*cobra.Command, Request) error) {
 	root.AddCommand(
 		newSearchCommand(run),
 		newTrackCommand(run),
+		newArtistCommand(run),
 		newLibraryCommand(run),
 		newPlaylistCommand(run),
 	)

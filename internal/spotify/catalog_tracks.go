@@ -1,6 +1,7 @@
 package spotify
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,6 +76,72 @@ func lookupTracks(
 		tracks[i] = found[slot[id]]
 	}
 	return json.Marshal(objectMap{"tracks": tracks})
+}
+
+// artistTopTracksID returns the validated artist ID of a top-tracks path.
+func artistTopTracksID(path string) string {
+	id, ok := strings.CutPrefix(path, "/artists/")
+	if id, ok = strings.CutSuffix(id, "/top-tracks"); !ok {
+		return ""
+	}
+	if _, err := commands.SpotifyURI(id, "artist", "artist"); err != nil {
+		return ""
+	}
+	return id
+}
+
+// artistTopTracks reads the artist page's Popular list: ten tracks with play
+// counts, plus the artist's audience figures.
+func (c *pfClient) artistTopTracks(ctx context.Context, id string) ([]byte, error) {
+	vars := objectMap{"uri": "spotify:artist:" + id, "locale": "", "includePrerelease": true}
+	data, err := c.query(ctx, "queryArtistOverview", vars, pfArtistOverview)
+	if err != nil {
+		return nil, err
+	}
+	var raw objectMap
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, errors.New("Spotify catalog returned an invalid response")
+	}
+	union := object(object(raw["data"])["artistUnion"])
+	if text(union["__typename"]) != "Artist" {
+		return nil, errors.New("artist not found")
+	}
+	tracks := []objectMap{}
+	var uris []string
+	for _, v := range array(object(object(union["discography"])["topTracks"])["items"]) {
+		if item := pfTrackItem(object(object(v)["track"])); item != nil {
+			tracks = append(tracks, item)
+			uris = append(uris, text(item["uri"]))
+		}
+	}
+	// The Popular list omits album names. They are a convenience: keep the
+	// list if the lookup fails, unless Spotify asked us to back off.
+	if len(uris) > 0 {
+		details, err := c.decorateTracks(ctx, uris)
+		var limit *rateLimitError
+		if errors.As(err, &limit) || ctx.Err() != nil {
+			return nil, cmp.Or(ctx.Err(), err)
+		}
+		for _, item := range tracks {
+			if album, ok := item["album"].(objectMap); ok {
+				if found, ok := details[text(item["uri"])]["album"].(objectMap); ok {
+					mergeMissing(album, found)
+				}
+			}
+		}
+	}
+	artist := pfEntityRef(text(union["uri"]))
+	artist["name"] = text(object(union["profile"])["name"])
+	stats := object(union["stats"])
+	for key, field := range map[string]string{"followers": "followers", "monthlyListeners": "monthly_listeners"} {
+		if n, ok := playerNumber(stats[key]); ok {
+			artist[field] = n
+		}
+	}
+	if images := pfImages(union); images != nil {
+		artist["images"] = images
+	}
+	return json.Marshal(objectMap{"artist": artist, "tracks": tracks})
 }
 
 // track looks up one track with its play count.

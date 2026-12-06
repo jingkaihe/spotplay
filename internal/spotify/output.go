@@ -155,6 +155,14 @@ func Render(w io.Writer, r commands.Request, data []byte, jsonMode bool) error {
 			}
 		}
 	case r.View == "tracks":
+		if artist := object(m["artist"]); artist != nil {
+			// No tab: the header must not widen the rank column.
+			header := text(artist["name"])
+			if n, ok := artist["monthly_listeners"].(float64); ok {
+				header += " (" + groupDigits(int64(n)) + " monthly listeners)"
+			}
+			fmt.Fprintln(t, header)
+		}
 		tracks := array(m["tracks"])
 		if len(tracks) == 0 {
 			fmt.Fprintln(t, "No tracks.")

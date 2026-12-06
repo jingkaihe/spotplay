@@ -34,6 +34,8 @@ func TestCatalogRequest(t *testing.T) {
 		{[]string{"search", "--limit=10", "--offset", "1000", "--type", "artist", "artist:Miles Davis"}, "GET", "/search", "search:artists", url.Values{"q": {"artist:Miles Davis"}, "type": {"artist"}, "limit": {"10"}, "offset": {"1000"}}, ""},
 		{[]string{"search", "--", "--type"}, "GET", "/search", "search:tracks", url.Values{"q": {"--type"}, "type": {"track"}, "limit": {"5"}, "offset": {"0"}}, ""},
 		{[]string{"track", "info", catalogID, share + "track/" + catalogID + "?si=x", catalogTrack}, "GET", "/tracks", "tracks", url.Values{"ids": {catalogID + "," + catalogID + "," + catalogID}}, ""},
+		{[]string{"artist", "top", share + "intl-de/artist/" + catalogID}, "GET", "/artists/" + catalogID + "/top-tracks", "tracks", nil, ""},
+		{[]string{"artist", "top", catalogID}, "GET", "/artists/" + catalogID + "/top-tracks", "tracks", nil, ""},
 		{[]string{"library", "list"}, "GET", "/me/tracks", "page", url.Values{"limit": {"20"}, "offset": {"0"}}, ""},
 		{[]string{"library", "list", "--type", "album", "--limit", "50", "--offset=3"}, "GET", "/me/albums", "page", url.Values{"limit": {"50"}, "offset": {"3"}}, ""},
 		{[]string{"library", "save", catalogTrack, share + "album/" + catalogID + "?si=share"}, "PUT", "/me/library", "mutation", url.Values{"uris": {catalogTrack + "," + catalogAlbum}}, ""},
@@ -102,6 +104,7 @@ func TestCatalogRequestErrors(t *testing.T) {
 		{"playlist remove " + catalogPlaylistID + " " + catalogID, "item 1"},
 		{"track", "expected"}, {"track info", "expected 1 to 50"}, {"track info " + catalogAlbum, "track 1"},
 		{"track info " + catalogID + " nope", "track 2"},
+		{"artist", "expected"}, {"artist top", "accepts 1 arg"}, {"artist top " + catalogTrack, "artist ID"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			r, err := testutil.BuildRequest(strings.Fields(tc.command))

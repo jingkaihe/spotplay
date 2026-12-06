@@ -88,6 +88,24 @@ func newTrackCommand(run requestRunner) *cobra.Command {
 	return cmd
 }
 
+func newArtistCommand(run requestRunner) *cobra.Command {
+	cmd := commandGroup("artist", "Look up artists")
+	top := requestCommand("top ARTIST", "Show an artist's 10 popular tracks with play counts", cobra.ExactArgs(1), run, func(args []string) (Request, error) {
+		uri, err := SpotifyURI(args[0], "artist", "artist")
+		if err != nil {
+			return Request{}, fmt.Errorf("expected an artist ID, URI, or URL: %w", err)
+		}
+		id := strings.TrimPrefix(uri, "spotify:artist:")
+		return Request{Method: http.MethodGet, Path: "/artists/" + id + "/top-tracks", View: "tracks"}, nil
+	})
+	top.Long = "Show the 10 tracks of an artist page's Popular list with their play counts, plus " +
+		"the artist's monthly listeners. Spotify's order weighs recent listening; sort by play " +
+		"count for all-time favourites. Needs the cookie sign-in: Spotify no longer offers artist " +
+		"top tracks to OAuth apps. ARTIST accepts a Spotify URI, open.spotify.com URL, or bare artist ID."
+	cmd.AddCommand(top)
+	return cmd
+}
+
 func newLibraryCommand(run requestRunner) *cobra.Command {
 	cmd := commandGroup("library", "List and manage saved items")
 	const kinds = "track, album, show, episode, or audiobook"

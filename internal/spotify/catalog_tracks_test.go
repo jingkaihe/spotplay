@@ -247,3 +247,118 @@ func TestGroupDigits(t *testing.T) {
 		assert.Equal(t, want, groupDigits(n))
 	}
 }
+
+func artistOverviewFixture() map[string]any {
+	top := func(uri, plays string) map[string]any {
+		return map[string]any{"track": map[string]any{
+			"uri":          uri,
+			"name":         "Hit " + plays,
+			"playcount":    plays,
+			"artists":      map[string]any{"items": []any{map[string]any{"profile": map[string]any{"name": "Band"}}}},
+			"albumOfTrack": map[string]any{"uri": fixtureAlbumURI},
+		}}
+	}
+	return map[string]any{"data": map[string]any{"artistUnion": map[string]any{
+		"__typename": "Artist",
+		"uri":        "spotify:artist:4tZwfgrHOc3mvqYlEYSvVi",
+		"profile":    map[string]any{"name": "Band"},
+		"stats":      map[string]any{"followers": 10, "monthlyListeners": 1234567},
+		"visuals":    map[string]any{"avatarImage": map[string]any{"sources": []any{map[string]any{"url": "https://img/band"}}}},
+		"discography": map[string]any{"topTracks": map[string]any{"items": []any{
+			top(fixtureTrackURI, "500"),
+			top(fixtureTrackURI2, "9000"),
+		}}},
+	}}}
+}
+
+func TestCatalogArtistTop(t *testing.T) {
+	client := pfFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
+		op, vars := pfOperation(t, r)
+		switch op {
+		case "queryArtistOverview":
+			assert.Equal(t, "spotify:artist:4tZwfgrHOc3mvqYlEYSvVi", vars["uri"])
+			writeJSON(t, w, artistOverviewFixture())
+		case "decorateContextTracks":
+			assert.Equal(t, []any{fixtureTrackURI, fixtureTrackURI2}, vars["uris"])
+			writeJSON(t, w, map[string]any{"data": map[string]any{"tracks": []any{
+				decoratedTrack(fixtureTrackURI, "ignored"),
+			}}})
+		default:
+			assert.Failf(t, "unexpected operation", "%s", op)
+		}
+	})
+	r, err := testutil.BuildRequest([]string{"artist", "top", "4tZwfgrHOc3mvqYlEYSvVi"})
+	require.NoError(t, err)
+	data, err := callCatalog(t.Context(), client, "fixture-token", r)
+	require.NoError(t, err)
+	var out struct {
+		Artist map[string]any   `json:"artist"`
+		Tracks []map[string]any `json:"tracks"`
+	}
+	require.NoError(t, json.Unmarshal(data, &out))
+	assert.Equal(t, "Band", out.Artist["name"])
+	assert.Equal(t, float64(1234567), out.Artist["monthly_listeners"])
+	assert.Equal(t, float64(10), out.Artist["followers"])
+	assert.Equal(t, []any{map[string]any{"url": "https://img/band"}}, out.Artist["images"])
+	require.Len(t, out.Tracks, 2)
+	// Spotify's order is kept; the lookup only fills in the album name.
+	assert.Equal(t, "Hit 500", out.Tracks[0]["name"])
+	assert.Equal(t, "Record", out.Tracks[0]["album"].(map[string]any)["name"])
+	assert.Equal(t, float64(9000), out.Tracks[1]["playcount"])
+	assert.NotContains(t, out.Tracks[1]["album"], "name")
+
+	var text bytes.Buffer
+	require.NoError(t, Render(&text, r, data, false))
+	lines := strings.Split(text.String(), "\n")
+	assert.Equal(t, "Band (1,234,567 monthly listeners)", lines[0])
+	assert.True(t, strings.HasPrefix(lines[1], "1  Hit 500"), "rank column widened: %q", lines[1])
+}
+
+func TestCatalogArtistTopAlbumLookupFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		limited bool
+	}{
+		{"catalog error", http.StatusBadRequest, false},
+		{"rate limited", http.StatusTooManyRequests, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := pfFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if op, _ := pfOperation(t, r); op == "queryArtistOverview" {
+					writeJSON(t, w, artistOverviewFixture())
+					return
+				}
+				w.WriteHeader(tc.status)
+			})
+			r, err := testutil.BuildRequest([]string{"artist", "top", "4tZwfgrHOc3mvqYlEYSvVi"})
+			require.NoError(t, err)
+			data, err := callCatalog(t.Context(), client, "fixture-token", r)
+			if tc.limited {
+				var limit *rateLimitError
+				require.ErrorAs(t, err, &limit)
+				return
+			}
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "Hit 9000")
+		})
+	}
+}
+
+func TestArtistTopNeedsCookieLogin(t *testing.T) {
+	testutil.NoHTTP(t)
+	r, err := testutil.BuildRequest([]string{"artist", "top", "4tZwfgrHOc3mvqYlEYSvVi"})
+	require.NoError(t, err)
+	_, err = callWebAPI(t.Context(), spotifyHTTP(), "https://api.spotify.com/v1", "oauth-token", r)
+	require.ErrorContains(t, err, "--mode cookies")
+}
+
+func TestArtistTopTracksID(t *testing.T) {
+	assert.Equal(t, "4tZwfgrHOc3mvqYlEYSvVi", artistTopTracksID("/artists/4tZwfgrHOc3mvqYlEYSvVi/top-tracks"))
+	for _, path := range []string{
+		"/artists/4tZwfgrHOc3mvqYlEYSvVi", "/artists/../top-tracks", "/artists/x/top-tracks",
+		"/tracks/4tZwfgrHOc3mvqYlEYSvVi/top-tracks",
+	} {
+		assert.Empty(t, artistTopTracksID(path), path)
+	}
+}

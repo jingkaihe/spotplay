@@ -59,6 +59,10 @@ func callWebAPI(ctx context.Context, client *http.Client, base, token string, r 
 			return track, nil
 		})
 	}
+	if r.Method == http.MethodGet && artistTopTracksID(r.Path) != "" {
+		return nil, errors.New("artist top needs the web session login ('spotplay auth login --mode cookies'): " +
+			"Spotify no longer offers artist top tracks to OAuth apps")
+	}
 	return callAPI(ctx, client, base, token, r)
 }
 
