@@ -14,40 +14,86 @@ type playerOperation struct {
 	device                         bool
 }
 
+var playerOperations = []playerOperation{
+	{"status", "Show current playback", "GET", "/me/player", "status", false},
+	{"devices", "List available Connect devices", "GET", "/me/player/devices", "devices", false},
+	{"transfer DEVICE_ID", "Transfer playback, preserving play/pause state", "PUT", "/me/player", "mutation", false},
+	{"play [URI]", "Resume playback or play a track, episode, album, artist, or playlist", "PUT", "/me/player/play", "mutation", true},
+	{"pause", "Pause playback", "PUT", "/me/player/pause", "mutation", true},
+	{"next", "Skip to the next item", "POST", "/me/player/next", "mutation", true},
+	{"previous", "Skip to the previous item", "POST", "/me/player/previous", "mutation", true},
+	{"volume PERCENT", "Set volume (0–100)", "PUT", "/me/player/volume", "mutation", true},
+	{"seek POSITION_MS", "Seek to a nonnegative position in milliseconds", "PUT", "/me/player/seek", "mutation", true},
+	{"repeat MODE", "Set repeat: off, track, or context", "PUT", "/me/player/repeat", "mutation", true},
+	{"shuffle STATE", "Set shuffle: on or off (also true or false)", "PUT", "/me/player/shuffle", "mutation", true},
+}
+
+var (
+	queueList = playerOperation{"list", "Show the current playback queue", "GET", "/me/player/queue", "queue", false}
+	queueAdd  = playerOperation{"add URI", "Add a track or episode to the queue", "POST", "/me/player/queue", "mutation", true}
+)
+
 func addPlayerCommands(root *cobra.Command, run requestRunner) {
-	for _, op := range []playerOperation{
-		{"status", "Show current playback", "GET", "/me/player", "status", false},
-		{"devices", "List available Connect devices", "GET", "/me/player/devices", "devices", false},
-		{"transfer DEVICE_ID", "Transfer playback, preserving play/pause state", "PUT", "/me/player", "mutation", false},
-		{"play [URI]", "Resume playback or play a track, episode, album, artist, or playlist", "PUT", "/me/player/play", "mutation", true},
-		{"pause", "Pause playback", "PUT", "/me/player/pause", "mutation", true},
-		{"next", "Skip to the next item", "POST", "/me/player/next", "mutation", true},
-		{"previous", "Skip to the previous item", "POST", "/me/player/previous", "mutation", true},
-		{"volume PERCENT", "Set volume (0–100)", "PUT", "/me/player/volume", "mutation", true},
-		{"seek POSITION_MS", "Seek to a nonnegative position in milliseconds", "PUT", "/me/player/seek", "mutation", true},
-		{"repeat MODE", "Set repeat: off, track, or context", "PUT", "/me/player/repeat", "mutation", true},
-		{"shuffle STATE", "Set shuffle: on or off (also true or false)", "PUT", "/me/player/shuffle", "mutation", true},
-	} {
+	for _, op := range playerOperations {
 		root.AddCommand(newPlayerCommand(op, run))
 	}
-	list := playerOperation{"list", "Show the current playback queue", "GET", "/me/player/queue", "queue", false}
-	add := playerOperation{"add URI", "Add a track or episode to the queue", "POST", "/me/player/queue", "mutation", true}
-	queue := list
+	queue := queueList
 	queue.use = "queue"
 	cmd := newPlayerCommand(queue, run)
-	cmd.AddCommand(newPlayerCommand(list, run), newPlayerCommand(add, run))
+	cmd.AddCommand(newPlayerCommand(queueList, run), newPlayerCommand(queueAdd, run))
 	root.AddCommand(cmd)
 }
 
-func newPlayerCommand(op playerOperation, run requestRunner) *cobra.Command {
-	name, operand, _ := strings.Cut(op.use, " ")
-	arity := cobra.NoArgs
-	switch operand {
+// PlayerRequest builds the request that 'spotplay NAME ARGS...' sends to the
+// active device, with the same validation. "queue" lists the queue and "add"
+// appends to it. Interactive front ends use it instead of rebuilding requests.
+func PlayerRequest(name string, args ...string) (Request, error) {
+	op, ok := findPlayerOperation(name)
+	if !ok {
+		return Request{}, fmt.Errorf("unknown player command %q", name)
+	}
+	if lowest, highest := playerArity(op); len(args) < lowest || len(args) > highest {
+		return Request{}, fmt.Errorf("%s: wrong number of arguments", name)
+	}
+	return buildPlayerRequest(op, name, "", args)
+}
+
+func findPlayerOperation(name string) (playerOperation, bool) {
+	switch name {
+	case "queue":
+		return queueList, true
+	case "add":
+		return queueAdd, true
+	}
+	for _, op := range playerOperations {
+		if opName, _, _ := strings.Cut(op.use, " "); opName == name {
+			return op, true
+		}
+	}
+	return playerOperation{}, false
+}
+
+// playerArity returns how many positional arguments an operation takes.
+func playerArity(op playerOperation) (lowest, highest int) {
+	switch _, operand, _ := strings.Cut(op.use, " "); operand {
 	case "":
+		return 0, 0
 	case "[URI]":
-		arity = cobra.MaximumNArgs(1)
+		return 0, 1
 	default:
-		arity = cobra.ExactArgs(1)
+		return 1, 1
+	}
+}
+
+func newPlayerCommand(op playerOperation, run requestRunner) *cobra.Command {
+	name, _, _ := strings.Cut(op.use, " ")
+	arity := cobra.NoArgs
+	switch lowest, highest := playerArity(op); {
+	case highest == 0:
+	case lowest == 0:
+		arity = cobra.MaximumNArgs(highest)
+	default:
+		arity = cobra.ExactArgs(highest)
 	}
 	var device string
 	cmd := requestCommand(op.use, op.short, arity, run, func(args []string) (Request, error) {
