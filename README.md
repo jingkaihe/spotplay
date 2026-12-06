@@ -4,7 +4,23 @@ Control Spotify from your terminal: search for music, manage your library and pl
 
 ## Install
 
-Each GitHub release includes archives for macOS (`darwin`) and Linux on `amd64` and `arm64`, named like `spotplay_0.1.0_darwin_arm64.tar.gz`, plus a `checksums.txt` file. Download the archive for your platform, compare its SHA-256 with `checksums.txt`, and put `spotplay` on your `PATH`:
+spotplay runs on macOS and Linux on `amd64` and `arm64`. Install it with [Homebrew](https://brew.sh/):
+
+```sh
+brew install jingkaihe/essentials/spotplay
+spotplay version
+```
+
+Run `brew upgrade spotplay` to update. Or install it globally with [mise](https://mise.jdx.dev/):
+
+```sh
+mise use -g github:jingkaihe/spotplay
+spotplay version
+```
+
+By default, mise ignores releases published in the past 24 hours. To install a newer release sooner, pin its version, for example `mise use -g github:jingkaihe/spotplay@0.1.0`. A pinned version doesn't update until you run `mise use -g` again.
+
+To install manually, download the archive for your platform from a [GitHub release](https://github.com/jingkaihe/spotplay/releases). Archives are named like `spotplay_0.1.0_darwin_arm64.tar.gz`. Compare its SHA-256 with the release's `checksums.txt` and put `spotplay` on your `PATH`:
 
 ```sh
 tar -xzf spotplay_0.1.0_darwin_arm64.tar.gz spotplay
@@ -114,6 +130,6 @@ Every push to a branch runs the same checks on Linux and macOS in GitHub Actions
 [GoReleaser](https://goreleaser.com/), pinned in `mise.toml`, builds the macOS and Linux archives for `amd64` and `arm64` and stamps the version, commit and build time into each binary.
 
 1. Set the new version in `VERSION.txt`, for example `0.2.0` or `0.2.0-beta.1`. Commit the change and push it.
-2. Run `mise run release`. It requires a clean working tree, a `HEAD` that is already on `origin`, and either `GITHUB_TOKEN` or a `gh auth login` session. It runs `mise run check`, tags `HEAD` as `v0.2.0`, pushes the tag, and publishes the GitHub release. Versions with a suffix such as `-beta.1` are published as pre-releases.
+2. Run `mise run release`. It requires a clean working tree, a `HEAD` that is already on `origin`, and either `GITHUB_TOKEN` or a `gh auth login` session. It runs `mise run check`, tags `HEAD` as `v0.2.0`, pushes the tag, and publishes the GitHub release. Versions with a suffix such as `-beta.1` are published as pre-releases. Finally, it starts the workflow that regenerates the Homebrew formula in [jingkaihe/homebrew-essentials](https://github.com/jingkaihe/homebrew-essentials) from the release's `checksums.txt`.
 
 Run `mise run snapshot` to build the same archives into `dist/` without tagging or publishing anything.

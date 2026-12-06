@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run with `mise run release`. Publishes the version in VERSION.txt: runs the
-# checks, tags HEAD as vX.Y.Z, pushes the tag to origin, then lets GoReleaser
-# build and upload the GitHub release.
+# checks, tags HEAD as vX.Y.Z, pushes the tag to origin, lets GoReleaser build
+# and upload the GitHub release, then updates the Homebrew formula.
 set -euo pipefail
 
 fail() {
@@ -42,3 +42,9 @@ if [[ $tag_exists == false ]]; then
 fi
 git push origin "refs/tags/$tag"
 goreleaser release --clean
+
+# The tap workflow rebuilds Formula/spotplay.rb from the release checksums.
+formula_workflow=(workflow run update-spotplay-formula.yml
+	--repo jingkaihe/homebrew-essentials -f "version=$version")
+gh "${formula_workflow[@]}" ||
+	fail "published $tag, but could not update Homebrew; run: gh ${formula_workflow[*]}"

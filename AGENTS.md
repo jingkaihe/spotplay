@@ -28,7 +28,7 @@ Use **mise** at the project root. `mise.toml` pins Go **1.27.3** and GoReleaser 
 
 ## Releases and CI
 
-`VERSION.txt` holds the version that the next release publishes. `.goreleaser.yaml` builds `darwin` and `linux` on `amd64` and `arm64`; keep its ldflags package path in sync with `internal/version`. `scripts/release.sh` (run through `mise run release`) checks the tree and remote, runs `mise run check`, tags and pushes `vX.Y.Z`, then runs GoReleaser. `.github/workflows/test.yml` runs `mise run check` on every branch push on Linux and macOS and cross-compiles with GoReleaser on Linux.
+`VERSION.txt` holds the version that the next release publishes. `.goreleaser.yaml` builds `darwin` and `linux` on `amd64` and `arm64`; keep its ldflags package path in sync with `internal/version`. `scripts/release.sh` (run through `mise run release`) checks the tree and remote, runs `mise run check`, tags and pushes `vX.Y.Z`, runs GoReleaser, then dispatches `update-spotplay-formula.yml` in `jingkaihe/homebrew-essentials` to regenerate the Homebrew formula. Users install with `brew install jingkaihe/essentials/spotplay` or `mise use -g github:jingkaihe/spotplay`. `.github/workflows/test.yml` runs `mise run check` on every branch push on Linux and macOS and cross-compiles with GoReleaser on Linux.
 
 ## Conventions
 
