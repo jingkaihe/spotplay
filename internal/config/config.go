@@ -20,6 +20,7 @@ type Settings struct {
 	Wait      bool
 	Transport string
 	ClientID  string
+	AuthMode  string
 }
 
 // Register adds global flags before the command is parsed.
@@ -29,6 +30,7 @@ func Register(flags *pflag.FlagSet) {
 	flags.Bool("wait", false, "wait for the API cooldown on reads")
 	flags.String("transport", "auto", "auto, web or connect")
 	flags.String("client-id", "", "Spotify OAuth app client ID")
+	flags.String("auth-mode", "", "spdc (default) or oauth")
 }
 
 // Load resolves flags over environment variables over saved settings over defaults.
@@ -51,13 +53,19 @@ func Load(flags *pflag.FlagSet) (Settings, error) {
 		Wait:      v.GetBool("wait"),
 		Transport: v.GetString("transport"),
 		ClientID:  v.GetString("client-id"),
+		AuthMode:  v.GetString("auth-mode"),
 	}
 	switch settings.Transport {
 	case "auto", "web", "connect":
-		return settings, nil
 	default:
 		return Settings{}, errors.New("transport must be auto, web, or connect")
 	}
+	switch settings.AuthMode {
+	case "", "spdc", "oauth":
+	default:
+		return Settings{}, errors.New("auth-mode must be spdc or oauth")
+	}
+	return settings, nil
 }
 
 func readSettings(v *viper.Viper) (string, error) {

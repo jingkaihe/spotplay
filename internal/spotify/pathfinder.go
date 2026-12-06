@@ -1,0 +1,645 @@
+// Package spotify: catalog operations over the pathfinder GraphQL gateway,
+// which is what the Spotify web player itself uses and accepts sp_dc tokens.
+package spotify
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"spotplay/internal/commands"
+)
+
+const pathfinderURL = "https://api-partner.spotify.com/pathfinder/v1/query"
+const spclientOrigin = "https://spclient.wg.spotify.com"
+
+// pfTestBase overrides the catalog origins for offline tests; empty in production.
+var pfTestBase string
+
+const spdcUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+// Persisted-query hashes taken from the live web-player bundle. Spotify
+// rotates these rarely; spotplay reports a clear error when they change.
+const (
+	pfSearchTracks    = "b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751"
+	pfSearchAlbums    = "202cb3305e31e5a0767ba7925f28bd728cf8f8b0217e6da43909056071cd70e9"
+	pfSearchArtists   = "7bf95d754fdbe32c8b161fbbe54d1ae50974900df4dce4c8f1afcbcad153224d"
+	pfSearchPlaylists = "d520014e748f9ea44f7707d8df1819867ac1205e8b7f3e28f22fe5fc858921b1"
+	pfSearchEpisodes  = "dbc56e15e7c1254f11d499e8647343bbf28a5594e14a8f5c8b1e7eee67a55740"
+	pfSearchPodcasts  = "0195d9f61b43606d490bca64c3456e3593528cea6cc05c7e822c7c42beed0f4e"
+	pfSearchAudiobook = "746e53ae535715e82f62e7c9d45a40b7eba3f42e458d9b50b839c5b177e079af"
+	pfLibrary         = "83c39c86ce0bd2f045ba068154ef1bf7a75483951fa1c7f1bf28a77b9540f38c"
+	pfPlaylistContent = "9d10e82a075b6d371a5a8161fc8b1b802ca55971d52bb79d127a0251a432c57e"
+	pfAddToPlaylist   = "b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a"
+	pfRemoveFromList  = "b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a"
+	pfLibraryMutate   = "896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148"
+	pfLibraryContains = "134337999233cc6fdd6b1e6dbf94841409f04a946c5c7b744b09ba0dfe5a85ed"
+
+	// pfLikedSongsURI is the universal "Liked Songs" alias playlist the web
+	// player uses for saved tracks.
+	pfLikedSongsURI = "spotify:playlist:37i9dQZF1F5p3rmiWPIYgZ"
+)
+
+type pfClient struct {
+	http  *http.Client
+	token string
+	// base overrides the pathfinder origin for tests; empty means production.
+	base string
+}
+
+func newPFClient(token string) *pfClient {
+	return &pfClient{http: spotifyHTTP(), token: token}
+}
+
+func (c *pfClient) query(ctx context.Context, op string, variables any, sha string) ([]byte, error) {
+	body, err := json.Marshal(objectMap{
+		"variables":     variables,
+		"operationName": op,
+		"extensions": objectMap{
+			"persistedQuery": objectMap{"version": 1, "sha256Hash": sha},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	target := pathfinderURL
+	if pfTestBase != "" {
+		target = pfTestBase
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	if err != nil {
+		return nil, errors.New("Spotify catalog: could not build the request")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("User-Agent", spdcUserAgent)
+	req.Header.Set("Referer", "https://open.spotify.com/")
+	req.Header.Set("Origin", "https://open.spotify.com")
+	req.Header.Set("app-platform", "WebPlayer")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("Spotify catalog request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, parseRateLimit(resp.Header.Get("Retry-After"), time.Now())
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, errors.New("Spotify catalog response too large or unreadable")
+	}
+	// GraphQL failures come back with a 4xx status and an errors array in the
+	// body; surface the server's message rather than the bare status.
+	var envelope struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(data, &envelope) == nil && len(envelope.Errors) > 0 {
+		msg := oneLine(envelope.Errors[0].Message)
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return nil, fmt.Errorf("Spotify catalog: %s", msg)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Spotify catalog HTTP %d", resp.StatusCode)
+	}
+	return data, nil
+}
+
+// callCatalog routes a catalog request through pathfinder when the token is
+// an sp_dc web-player token, which api.spotify.com/v1 rejects by design.
+func callCatalog(ctx context.Context, client *http.Client, token string, r commands.Request) ([]byte, error) {
+	c := newPFClientWith(token, client)
+	switch {
+	case r.Method == http.MethodGet && r.Path == "/search":
+		return c.search(ctx, r)
+	case r.Method == http.MethodGet && (r.Path == "/me/tracks" || r.Path == "/me/albums" ||
+		r.Path == "/me/shows" || r.Path == "/me/episodes" || r.Path == "/me/audiobooks"):
+		return c.library(ctx, r)
+	case r.Method == http.MethodGet && r.Path == "/me/playlists":
+		return c.playlistPage(ctx, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.Path, "/playlists/") && strings.HasSuffix(r.Path, "/items"):
+		return c.playlistItems(ctx, r)
+	case r.Method == http.MethodGet && r.Path == "/me/library/contains":
+		return c.contains(ctx, r)
+	case (r.Method == http.MethodPut || r.Method == http.MethodDelete) && r.Path == "/me/library":
+		return c.libraryMutate(ctx, r)
+	case r.Method == http.MethodPost && r.Path == "/me/playlists":
+		return c.playlistCreate(ctx, r)
+	case r.Method == http.MethodPost && strings.HasPrefix(r.Path, "/playlists/") && strings.HasSuffix(r.Path, "/items"):
+		return c.playlistAdd(ctx, r)
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.Path, "/playlists/") && strings.HasSuffix(r.Path, "/items"):
+		return c.playlistRemove(ctx, r)
+	}
+	return nil, fmt.Errorf("catalog command %s %s has no sp_dc backend", r.Method, r.Path)
+}
+
+func newPFClientWith(token string, client *http.Client) *pfClient {
+	if client == nil {
+		client = spotifyHTTP()
+	}
+	return &pfClient{http: client, token: token}
+}
+
+func (c *pfClient) search(ctx context.Context, r commands.Request) ([]byte, error) {
+	term := r.Query.Get("q")
+	limit, _ := strconv.Atoi(r.Query.Get("limit"))
+	offset, _ := strconv.Atoi(r.Query.Get("offset"))
+	vars := objectMap{"searchTerm": term, "offset": offset, "limit": limit}
+	var op, sha, section string
+	switch r.Query.Get("type") {
+	case "track":
+		op, sha, section = "searchTracks", pfSearchTracks, "tracksV2"
+	case "album":
+		op, sha, section = "searchAlbums", pfSearchAlbums, "albumsV2"
+	case "artist":
+		op, sha, section = "searchArtists", pfSearchArtists, "artists"
+	case "playlist":
+		op, sha, section = "searchPlaylists", pfSearchPlaylists, "playlists"
+	case "episode":
+		op, sha, section = "searchEpisodes", pfSearchEpisodes, "episodes"
+	case "show":
+		op, sha, section = "searchPodcasts", pfSearchPodcasts, "podcasts"
+	case "audiobook":
+		op, sha, section = "searchAudiobook", pfSearchAudiobook, "audiobooks"
+	default:
+		return nil, fmt.Errorf("catalog search: unsupported type %q", r.Query.Get("type"))
+	}
+	data, err := c.query(ctx, op, vars, sha)
+	if err != nil {
+		return nil, err
+	}
+	// Normalize to the Web API shape: {"<type>s": {"items": [...]}}.
+	var raw objectMap
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, errors.New("Spotify catalog returned an invalid response")
+	}
+	items := c.searchItems(raw, section)
+	view := strings.TrimSuffix(r.Query.Get("type"), "s") + "s" // e.g. "tracks"
+	if view == "shows" {
+		view = "shows"
+	}
+	page := objectMap{"items": items}
+	if len(items) >= limit && limit > 0 {
+		page["next"] = true
+	}
+	return json.Marshal(objectMap{view: page})
+}
+
+// searchItems walks a searchV2 section and flattens entities into Web-API-like
+// item objects with name, uri, artists and album fields.
+func (c *pfClient) searchItems(raw objectMap, section string) []objectMap {
+	sv2 := object(object(raw["data"])["searchV2"])
+	if sv2 == nil {
+		return nil
+	}
+	sectionData := object(sv2[section])
+	var items []any
+	if sectionData != nil {
+		items = array(sectionData["items"])
+	}
+	out := make([]objectMap, 0, len(items))
+	for _, it := range items {
+		m := object(it)
+		entity := object(m["item"]) // TrackResponseWrapper
+		if entity == nil {
+			entity = m // albums/artists/playlists wrap directly in .data
+		}
+		if entity == nil {
+			continue
+		}
+		d := object(entity["data"])
+		if d == nil {
+			continue
+		}
+		if item := pfTrackItem(d); item != nil {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// pfTrackItem maps a pathfinder entity to the Web API item shape Render expects.
+func pfTrackItem(d objectMap) objectMap {
+	if d == nil || d["uri"] == nil {
+		return nil
+	}
+	uri := text(d["uri"])
+	item := objectMap{"uri": uri, "name": text(d["name"])}
+	var artists []objectMap
+	artistList := array(d["artists"])
+	if artistList == nil {
+		artistList = array(object(d["artists"])["items"])
+	}
+	for _, a := range artistList {
+		if name := text(object(object(a)["profile"])["name"]); name != "" {
+			artists = append(artists, objectMap{"name": name})
+		}
+	}
+	if item["name"] == "" {
+		item["name"] = text(object(d["profile"])["name"])
+	}
+	if artists != nil {
+		item["artists"] = artists
+	}
+	if album := object(d["albumOfTrack"]); album != nil {
+		a := objectMap{"name": text(album["name"])}
+		var albumArtists []objectMap
+		for _, ar := range array(object(album["artists"])["items"]) {
+			if name := text(object(object(ar)["profile"])["name"]); name != "" {
+				albumArtists = append(albumArtists, objectMap{"name": name})
+			}
+		}
+		if albumArtists != nil {
+			a["artists"] = albumArtists
+		}
+		item["album"] = a
+	}
+	if v := object(d["duration"]); v != nil {
+		if ms, ok := playerNumber(v["milliseconds"], v["totalMilliseconds"]); ok {
+			item["duration_ms"] = ms
+		}
+	} else if v := object(d["trackDuration"]); v != nil {
+		if ms, ok := playerNumber(v["milliseconds"], v["totalMilliseconds"]); ok {
+			item["duration_ms"] = ms
+		}
+	}
+	if publisher := text(d["publisher"]); publisher != "" {
+		item["show"] = objectMap{"name": publisher}
+	}
+	return item
+}
+
+func (c *pfClient) library(ctx context.Context, r commands.Request) ([]byte, error) {
+	limit, _ := strconv.Atoi(r.Query.Get("limit"))
+	offset, _ := strconv.Atoi(r.Query.Get("offset"))
+	want := strings.TrimSuffix(strings.TrimPrefix(r.Path, "/me/"), "s")
+	// Saved tracks live in theLiked Songs collection playlist, not the library
+	// root listing. Other types are filtered from the root items.
+	if want == "track" {
+		return c.playlistItemsAt(ctx, pfLikedSongsURI, limit, offset)
+	}
+	vars := objectMap{
+		"order": "Recents", "textFilter": "", "limit": pfRootPageSize(limit, offset, want), "offset": pfRootOffset(offset, want),
+		"flatten": false, "expandedFolders": []any{}, "folderUri": nil,
+		"includeFoldersWhenFlattening": true,
+	}
+	data, err := c.query(ctx, "libraryV3", vars, pfLibrary)
+	if err != nil {
+		return nil, err
+	}
+	var raw objectMap
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, errors.New("Spotify catalog returned an invalid response")
+	}
+	page := object(object(object(raw["data"])["me"])["libraryV3"])
+	items := make([]objectMap, 0)
+	for _, it := range array(page["items"]) {
+		wrapper := object(object(it)["item"])
+		if wrapper == nil {
+			continue
+		}
+		uri := text(wrapper["_uri"])
+		kind := pfURIType(uri)
+		if kind == "" {
+			continue
+		}
+		d := object(wrapper["data"])
+		typename := text(d["__typename"])
+		matched := false
+		switch {
+		case want == "playlist":
+			matched = kind == "playlist"
+		case want == "audiobook":
+			matched = typename == "Audiobook"
+		case want == "show":
+			matched = kind == "show" && typename != "Audiobook"
+		case want == "episode":
+			matched = typename == "Episode"
+		default:
+			matched = kind == want
+		}
+		if !matched {
+			continue
+		}
+		item := objectMap{"uri": uri, "name": text(d["name"])}
+		if owner := object(d["owner"]); owner != nil {
+			item["owner"] = objectMap{"display_name": text(owner["name"])}
+		}
+		items = append(items, item)
+	}
+	if want != "playlist" {
+		if offset > 0 {
+			if offset >= len(items) {
+				items = nil
+			} else {
+				items = items[offset:]
+			}
+		}
+		if limit > 0 && len(items) > limit {
+			items = items[:limit]
+		}
+	}
+	total := 0
+	if n, ok := page["totalCount"].(float64); ok {
+		total = int(n)
+	}
+	out := objectMap{"items": items, "total": total}
+	if len(items) >= limit && limit > 0 && offset+len(items) < total {
+		out["next"] = true
+	}
+	return json.Marshal(out)
+}
+
+// pfRootPageSize widens the root query when filtering by type: matching rows
+// may sit behind many non-matching ones, and libraryV3 cannot filter server
+// side for albums, shows or audiobooks. Offsets then apply to the filtered
+// view, so the whole root is fetched and sliced locally.
+func pfRootPageSize(limit, offset int, want string) int {
+	if limit <= 0 || want == "playlist" {
+		return limit
+	}
+	return offset + limit + 50
+}
+
+func pfRootOffset(offset int, want string) int {
+	if want == "playlist" {
+		return offset
+	}
+	return 0
+}
+
+func pfURIType(uri string) string {
+	parts := strings.Split(uri, ":")
+	if len(parts) != 3 || parts[0] != "spotify" {
+		return ""
+	}
+	switch parts[1] {
+	case "playlist":
+		return "playlist"
+	case "album":
+		return "album"
+	case "show":
+		return "show"
+	case "artist":
+		return "artist"
+	case "collection":
+		return "collection"
+	default:
+		return ""
+	}
+}
+
+func (c *pfClient) playlistPage(ctx context.Context, r commands.Request) ([]byte, error) {
+	return c.library(ctx, r)
+}
+
+// playlistItemsAt fetches one page of a playlist (or collection) and maps it
+// to the Web API page shape.
+func (c *pfClient) playlistItemsAt(ctx context.Context, uri string, limit, offset int) ([]byte, error) {
+	vars := objectMap{"uri": uri, "offset": offset, "limit": limit}
+	data, err := c.query(ctx, "fetchPlaylistContents", vars, pfPlaylistContent)
+	if err != nil {
+		return nil, err
+	}
+	var raw objectMap
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, errors.New("Spotify catalog returned an invalid response")
+	}
+	content := object(object(object(object(raw["data"])["playlistV2"])["content"]))
+	items := make([]objectMap, 0)
+	for _, it := range array(content["items"]) {
+		m := object(it)
+		wrapper := object(m["itemV2"])
+		if wrapper == nil {
+			continue
+		}
+		d := object(wrapper["data"])
+		if d == nil {
+			continue
+		}
+		item := pfTrackItem(d)
+		if item == nil {
+			continue
+		}
+		if iso := text(object(m["addedAt"])["isoString"]); iso != "" {
+			item["added_at"] = iso
+		}
+		items = append(items, item)
+	}
+	out := objectMap{"items": items}
+	if len(items) >= limit && limit > 0 {
+		out["next"] = true
+	}
+	return json.Marshal(out)
+}
+
+func (c *pfClient) playlistItems(ctx context.Context, r commands.Request) ([]byte, error) {
+	id := strings.TrimSuffix(strings.TrimPrefix(r.Path, "/playlists/"), "/items")
+	limit, _ := strconv.Atoi(r.Query.Get("limit"))
+	offset, _ := strconv.Atoi(r.Query.Get("offset"))
+	return c.playlistItemsAt(ctx, "spotify:playlist:"+id, limit, offset)
+}
+
+func (c *pfClient) contains(ctx context.Context, r commands.Request) ([]byte, error) {
+	uris := strings.Split(r.Query.Get("uris"), ",")
+	if len(uris) == 0 {
+		return nil, errors.New("catalog contains: no URIs")
+	}
+	vars := objectMap{"uris": uris}
+	data, err := c.query(ctx, "areEntitiesInLibrary", vars, pfLibraryContains)
+	if err != nil {
+		return nil, err
+	}
+	var raw objectMap
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, errors.New("Spotify catalog returned an invalid response")
+	}
+	results := make([]bool, 0, len(uris))
+	for _, l := range array(object(raw["data"])["lookup"]) {
+		d := object(object(l)["data"])
+		results = append(results, d != nil && d["saved"] == true)
+	}
+	if len(results) != len(uris) {
+		return nil, errors.New("unexpected library membership response")
+	}
+	return json.Marshal(results)
+}
+
+func (c *pfClient) libraryMutate(ctx context.Context, r commands.Request) ([]byte, error) {
+	uris := strings.Split(r.Query.Get("uris"), ",")
+	if len(uris) == 0 {
+		return nil, errors.New("catalog library: no URIs")
+	}
+	op := "addToLibrary"
+	if r.Method == http.MethodDelete {
+		op = "removeFromLibrary"
+	}
+	_, err := c.query(ctx, op, objectMap{"libraryItemUris": uris}, pfLibraryMutate)
+	if err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func (c *pfClient) playlistCreate(ctx context.Context, r commands.Request) ([]byte, error) {
+	body := object(r.Body)
+	name := text(body["name"])
+	if name == "" {
+		return nil, errors.New("catalog playlist create: empty name")
+	}
+	// "public" is not accepted on create: playlists start private and
+	// --public flips the published state with a follow-up change.
+	values := objectMap{"name": name, "formatAttributes": []any{}, "pictureSize": []any{}}
+	if desc := text(body["description"]); desc != "" {
+		values["description"] = desc
+	}
+	payload := objectMap{
+		"ops": []any{objectMap{
+			"kind": "UPDATE_LIST_ATTRIBUTES",
+			"updateListAttributes": objectMap{
+				"newAttributes": objectMap{"values": values, "noValue": []any{}},
+			},
+		}},
+	}
+	data, err := c.rest(ctx, http.MethodPost, spclientOrigin+"/playlist/v2/playlist", payload)
+	if err != nil {
+		return nil, err
+	}
+	var created struct {
+		URI      string `json:"uri"`
+		Revision string `json:"revision"`
+	}
+	if json.Unmarshal(data, &created) != nil || created.URI == "" {
+		return nil, errors.New("Spotify playlist create: unexpected response")
+	}
+	if pub, ok := body["public"].(bool); ok && pub {
+		pid := strings.TrimPrefix(created.URI, "spotify:playlist:")
+		_, err := c.rest(ctx, http.MethodPost, spclientOrigin+"/playlist/v2/playlist/"+pid+"/changes", objectMap{
+			"deltas": []any{objectMap{"ops": []any{objectMap{
+				"kind": "UPDATE_LIST_ATTRIBUTES",
+				"updateListAttributes": objectMap{
+					"newAttributes": objectMap{"values": objectMap{"public": true}, "noValue": []any{}},
+				},
+			}}}},
+			"wantResultingRevisions": false, "wantSyncResult": false, "nonces": []any{},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("playlist created but could not publish it: %w", err)
+		}
+	}
+	return json.Marshal(objectMap{
+		"uri":  created.URI,
+		"name": name,
+	})
+}
+
+func (c *pfClient) playlistAdd(ctx context.Context, r commands.Request) ([]byte, error) {
+	id := strings.TrimSuffix(strings.TrimPrefix(r.Path, "/playlists/"), "/items")
+	uris := commands.BodyURIs(r.Body, "uris")
+	if len(uris) == 0 {
+		return nil, errors.New("catalog playlist add: no URIs")
+	}
+	vars := objectMap{
+		"playlistUri":      "spotify:playlist:" + id,
+		"playlistItemUris": uris,
+		"newPosition":      objectMap{"moveType": "BOTTOM_OF_PLAYLIST", "fromUid": nil},
+	}
+	_, err := c.query(ctx, "addToPlaylist", vars, pfAddToPlaylist)
+	if err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func (c *pfClient) playlistRemove(ctx context.Context, r commands.Request) ([]byte, error) {
+	id := strings.TrimSuffix(strings.TrimPrefix(r.Path, "/playlists/"), "/items")
+	// Removal needs per-item uids, so resolve them from the current contents first.
+	data, err := c.query(ctx, "fetchPlaylistContents", objectMap{"uri": "spotify:playlist:" + id, "offset": 0, "limit": 5000}, pfPlaylistContent)
+	if err != nil {
+		return nil, err
+	}
+	want := map[string]bool{}
+	for _, uri := range commands.BodyURIs(r.Body, "items") {
+		if uri != "" {
+			want[uri] = true
+		}
+	}
+	var uids []string
+	var raw objectMap
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, errors.New("Spotify catalog returned an invalid response")
+	}
+	for _, it := range array(object(object(object(raw["data"])["playlistV2"])["content"])["items"]) {
+		m := object(it)
+		uri := text(object(object(m["itemV2"])["data"])["uri"])
+		if want[uri] {
+			if uid := text(m["uid"]); uid != "" {
+				uids = append(uids, uid)
+			}
+		}
+	}
+	if len(uids) == 0 {
+		return nil, errors.New("catalog playlist remove: items not found in playlist")
+	}
+	vars := objectMap{"playlistUri": "spotify:playlist:" + id, "uids": uids}
+	_, err = c.query(ctx, "removeFromPlaylist", vars, pfRemoveFromList)
+	if err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func (c *pfClient) rest(ctx context.Context, method string, target string, payload objectMap) ([]byte, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	if pfTestBase != "" {
+		// Tests replace only the origin; keep the service path.
+		target = pfTestBase + strings.TrimPrefix(target, spclientOrigin)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
+	if err != nil {
+		return nil, errors.New("Spotify catalog: could not build the request")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("User-Agent", spdcUserAgent)
+	req.Header.Set("Referer", "https://open.spotify.com/")
+	req.Header.Set("Origin", "https://open.spotify.com")
+	req.Header.Set("app-platform", "WebPlayer")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("Spotify catalog request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, parseRateLimit(resp.Header.Get("Retry-After"), time.Now())
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, errors.New("Spotify catalog response unreadable")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("Spotify catalog HTTP %d", resp.StatusCode)
+	}
+	return data, nil
+}

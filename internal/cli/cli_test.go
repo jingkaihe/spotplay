@@ -11,17 +11,17 @@ import (
 	"spotplay/internal/testutil"
 )
 
-func TestOAuthOnlyCLI(t *testing.T) {
+func TestAuthDispatchCLI(t *testing.T) {
 	testutil.Home(t)
 	testutil.NoHTTP(t)
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
-		{[]string{"auth"}, "SPOTPLAY_CLIENT_ID"},
-		{[]string{"auth", "login"}, "SPOTPLAY_CLIENT_ID"},
+		{[]string{"auth"}, "sp_dc cookie configured"},
+		{[]string{"auth", "login"}, "sp_dc cookie configured"},
 		{[]string{"auth", "--mode", "oauth"}, "SPOTPLAY_CLIENT_ID"},
-		{[]string{"auth", "--mode", "cookies"}, "only OAuth"},
+		{[]string{"auth", "--mode", "cookies"}, "oauth or spdc"},
 		{[]string{"auth", "--browser", "chrome"}, "unknown flag"},
 		{[]string{"auth", "--profile", "Default"}, "unknown flag"},
 		{[]string{"search", "help"}, "not signed in"},
@@ -47,7 +47,9 @@ func TestHelpAndStatus(t *testing.T) {
 		{[]string{"version", "--help"}, "Print the version"},
 		{[]string{"library", "list", "--help"}, "library contains"},
 		{[]string{"--json", "auth", "status"}, `"configured":false`},
+		{[]string{"auth", "status"}, "Credential source: not configured"},
 		{[]string{"auth", "logout"}, "Signed out"},
+		{[]string{"help", "auth"}, "sp_dc cookie (default)"},
 	} {
 		var out bytes.Buffer
 		err := Run(context.Background(), tc.args, Streams{Out: &out, Err: io.Discard})

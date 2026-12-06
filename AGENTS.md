@@ -18,11 +18,11 @@ Use **mise** at the project root. `mise.toml` pins Go **1.27.3** and GoReleaser 
 ## Package boundaries
 
 - `main.go` is the binary entry point; keep signal handling and exit codes here.
-- `internal/cli` dispatches commands, renders help and auth status, and handles first-run onboarding. Prompt only on a terminal, only for login, and only when no client ID is configured. Prompts go to stderr.
+- `internal/cli` dispatches commands, renders help and auth status, and handles first-run onboarding. Prompt only on a terminal, only for login (the sp_dc cookie by default, the OAuth client ID in OAuth mode), and only when the credential is not already configured. Prompts go to stderr.
 - `internal/flags` creates pflag sets. `internal/config` resolves explicit flags, `SPOTPLAY_*` environment, settings file, then defaults with a fresh Viper instance. On macOS/Linux the default is `~/.config/spotplay/config.toml` (respect `XDG_CONFIG_HOME`); keep existing YAML configs readable. Persist only the prompted public client ID, never OAuth tokens or flag/environment overrides.
 - `internal/commands` parses catalog and player flags into requests, validates Spotify URIs, and performs no I/O.
-- `internal/auth` owns OAuth PKCE login, refresh, private token storage, offline credential inspection, and local logout cleanup. OAuth is the only user credential source.
-- `internal/spotify` executes requests against the Web API or explicit private Connect transport, enforces cooldowns, and renders command results. Never retry writes automatically.
+- `internal/auth` owns credential handling: sp_dc cookie login (web-player token exchange with TOTP against `open.spotify.com/api/token`), OAuth PKCE login and refresh, private token storage, offline credential inspection, and local logout cleanup. sp_dc is the default source; `auth.TokenSource` reports which one a token came from because catalog routing depends on it.
+- `internal/spotify` executes requests against the backend matching the credential — public Web API for OAuth, pathfinder GraphQL (the web player's catalog API) plus private Connect for sp_dc — enforces cooldowns, and renders command results. Never retry writes automatically. The pathfinder persisted-query hashes and the Connect protocol are unofficial and can change; report clear errors rather than retrying or silently switching backends.
 - `internal/version` holds build metadata. GoReleaser sets `Version`, `GitCommit` and `BuildTime` with `-X` ldflags; other builds fall back to `runtime/debug` build info. `internal/cli` handles `version` and `--version` before loading settings.
 - `internal/testutil` provides isolated temporary homes and offline HTTP helpers. Keep unit tests alongside their package.
 

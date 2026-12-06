@@ -16,6 +16,11 @@ type LocalStatus struct {
 
 // Inspect reports the saved credential and its cached expiry without refreshing it.
 func Inspect() LocalStatus {
+	if cred, err := spdcLoad(); err == nil {
+		return LocalStatus{Source: "sp_dc", Configured: true, CachedExpiry: authStatusTime(cred.ExpiresAt)}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return LocalStatus{Source: "sp_dc", Issue: "Saved sp_dc credential is unreadable or invalid."}
+	}
 	cred, err := oauthLoad()
 	if errors.Is(err, os.ErrNotExist) {
 		return LocalStatus{Source: "not configured"}

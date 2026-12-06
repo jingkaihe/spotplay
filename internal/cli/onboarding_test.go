@@ -64,12 +64,20 @@ func TestPromptOnceThenReuse(t *testing.T) {
 func TestInteractiveAuthDispatch(t *testing.T) {
 	testutil.Home(t)
 	testutil.NoHTTP(t)
-	for _, args := range [][]string{{"auth"}, {"auth", "login"}, {"auth", "--mode=oauth"}} {
+	for _, args := range [][]string{{"auth"}, {"auth", "login"}} {
 		var notices bytes.Buffer
 		streams := Streams{Terminal: strings.NewReader("\n"), Out: io.Discard, Err: &notices}
 		err := Run(t.Context(), args, streams)
-		if err == nil || !strings.Contains(notices.String(), "Spotify Client ID:") {
+		if err == nil || !strings.Contains(notices.String(), "sp_dc cookie:") {
 			t.Errorf("%v did not offer interactive onboarding", args)
+		}
+	}
+	{
+		var notices bytes.Buffer
+		streams := Streams{Terminal: strings.NewReader("\n"), Out: io.Discard, Err: &notices}
+		err := Run(t.Context(), []string{"auth", "--mode=oauth"}, streams)
+		if err == nil || !strings.Contains(notices.String(), "Spotify Client ID:") {
+			t.Error("oauth mode did not offer interactive onboarding")
 		}
 	}
 	for _, action := range []string{"status", "help", "logout"} {

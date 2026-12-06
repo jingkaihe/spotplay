@@ -108,7 +108,7 @@ func TestConnectRejectsCatalogBeforeAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = Execute(t.Context(), r, "connect", false, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "require the Web API") {
+	if err == nil || !strings.Contains(err.Error(), "need the catalog backend") {
 		t.Fatalf("expected a local capability error, got %v", err)
 	}
 }

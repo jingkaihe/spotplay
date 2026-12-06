@@ -170,6 +170,19 @@ func TestAuthStatusCooldown(t *testing.T) {
 	}
 }
 
+func TestAuthStatusSPDC(t *testing.T) {
+	authStatusTestHome(t)
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(config, "spotplay", "sp_dc.json")
+	writeAuthStatusFixture(t, path, `{"sp_dc":"canary-cookie","access_token":"canary-access","expires_at":"2030-01-01T00:00:00Z"}`)
+	checkAuthStatus(t, statusExpectation{source: "sp_dc", configured: true, expiry: "2030-01-01T00:00:00Z"})
+	writeAuthStatusFixture(t, path, "canary-broken")
+	checkAuthStatus(t, statusExpectation{source: "sp_dc", issue: "Saved sp_dc credential is unreadable or invalid."})
+}
+
 func TestDescribeAuthCooldown(t *testing.T) {
 	now := time.Unix(1600000000, 0).UTC()
 	deadline := now.Add(2*time.Second + time.Millisecond)

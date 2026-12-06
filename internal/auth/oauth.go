@@ -173,8 +173,14 @@ func oauthWaitForCode(
 	}
 }
 
-// Token returns the stored OAuth access token, refreshing it when necessary.
-func Token(ctx context.Context) (string, error) { return oauthTokenWith(ctx, nil) }
+// Token returns the stored access token, refreshing it when necessary. sp_dc
+// credentials take precedence when configured; OAuth is the fallback.
+func Token(ctx context.Context) (string, error) {
+	if tok, err := spdcToken(ctx, nil); err == nil {
+		return tok, nil
+	}
+	return oauthTokenWith(ctx, nil)
+}
 
 func oauthTokenWith(ctx context.Context, transport http.RoundTripper) (string, error) {
 	if err := ctx.Err(); err != nil {

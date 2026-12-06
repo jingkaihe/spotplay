@@ -1,30 +1,44 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 
 	"spotplay/internal/auth"
 	"spotplay/internal/config"
 	"spotplay/internal/flags"
 )
 
+const spdcInstructions = `Sign in to open.spotify.com in your browser, then copy the sp_dc cookie value
+(in browser DevTools > Application > Cookies > https://open.spotify.com) and
+paste it here. Only the cookie value is stored, owner-only, at
+~/Library/Application Support/spotplay/sp_dc.json (macOS) or
+$XDG_CONFIG_HOME/spotplay/sp_dc.json (Linux).`
+
 const setupInstructions = `Create a Web API app at https://developer.spotify.com/dashboard and register
 the exact redirect URI http://127.0.0.1:43821/callback. Copy its Client ID,
 not its client secret.`
 
 const authHelp = `Authentication:
-  auth         Print the Spotify OAuth URL to open in your browser
-  auth login   Same as auth
-  auth status  Show local OAuth status, expiry and cooldown (offline)
-  auth logout  Remove credentials stored by spotplay on this computer
+  auth                       Sign in with the sp_dc cookie (default)
+  auth login                 Same as auth
+  auth login --mode oauth    Sign in with Spotify OAuth (PKCE) instead
+  auth status                Show local credentials, expiry and cooldown (offline)
+  auth logout                Remove credentials stored by spotplay on this computer
+
+` + spdcInstructions + `
 
 ` + setupInstructions + `
 
-Run 'spotplay auth' and enter the Client ID when prompted. It is saved for next time.
-An existing --client-id, SPOTPLAY_CLIENT_ID or saved setting skips the prompt.
-Open the printed URL on this computer and keep spotplay running until it confirms.`
+Run 'spotplay auth' to paste the sp_dc cookie. It is verified against Spotify
+before it is saved. OAuth remains available with 'spotplay auth --mode oauth';
+set SPOTPLAY_AUTH_MODE=oauth to make it the default. To revoke sp_dc, sign out
+of open.spotify.com in your browser; to revoke OAuth, remove the app from your
+Spotify account settings.`
 
 func authRun(ctx context.Context, args []string, streams Streams, settings config.Settings) error {
 	if len(args) == 1 {
@@ -37,25 +51,84 @@ func authRun(ctx context.Context, args []string, streams Streams, settings confi
 			return auth.Logout(streams.Out)
 		}
 	}
-	// Keep the old explicit OAuth spelling for existing scripts.
 	options := flags.New("auth")
-	mode := options.String("mode", "oauth", "oauth")
+	mode := options.String("mode", settings.AuthMode, "oauth or spdc")
 	if err := options.Parse(args); err != nil {
 		return fmt.Errorf("%w; see 'spotplay help auth'", err)
 	}
 	if options.NArg() != 0 {
-		return errors.New("usage: spotplay auth [login|status|logout]")
+		return errors.New("usage: spotplay auth [login [--mode oauth|spdc]|status|logout]")
 	}
-	if *mode != "oauth" {
-		return errors.New("only OAuth is supported; run 'spotplay auth' to sign in")
+	switch *mode {
+	case "spdc", "":
+		return login(ctx, streams, settings)
+	case "oauth":
+		return oauthLogin(ctx, streams, settings)
+	default:
+		return errors.New("auth --mode must be oauth or spdc")
 	}
-	return login(ctx, streams, settings)
 }
 
 func login(ctx context.Context, streams Streams, settings config.Settings) error {
+	if settings.AuthMode == "oauth" {
+		return oauthLogin(ctx, streams, settings)
+	}
+	cookie, err := auth.SPDCCookie()
+	if err != nil {
+		return err
+	}
+	if cookie != "" {
+		return auth.SPDCLogin(ctx, streams.Out, cookie)
+	}
+	if streams.Terminal == nil {
+		return errors.New("no sp_dc cookie configured; run 'spotplay auth' in a terminal, " +
+			"or set SPOTPLAY_SP_DC / SPOTPLAY_COOKIE_FILE for non-interactive use")
+	}
+	if _, err := fmt.Fprint(streams.Err, spdcInstructions+"\n\nsp_dc cookie: "); err != nil {
+		return err
+	}
+	value, err := promptSecret(ctx, streams.Terminal)
+	if err != nil {
+		return err
+	}
+	return auth.SPDCLogin(ctx, streams.Out, value)
+}
+
+func oauthLogin(ctx context.Context, streams Streams, settings config.Settings) error {
 	clientID, err := resolveClientID(ctx, streams, settings)
 	if err != nil {
 		return err
 	}
 	return auth.Login(ctx, streams.Out, clientID)
+}
+
+// promptSecret reads one line; the value is a long-lived cookie, so nothing is
+// printed back.
+func promptSecret(ctx context.Context, terminal io.Reader) (string, error) {
+	type answer struct {
+		line string
+		err  error
+	}
+	result := make(chan answer, 1)
+	go func() {
+		reader := bufio.NewReaderSize(terminal, 4096)
+		line, err := reader.ReadString('\n')
+		result <- answer{line, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case a := <-result:
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if a.err != nil && !errors.Is(a.err, io.EOF) {
+			return "", errors.New("could not read the cookie; enter one short line")
+		}
+		value := strings.TrimSpace(a.line)
+		if value == "" {
+			return "", errors.New("no cookie entered; setup canceled")
+		}
+		return value, nil
+	}
 }

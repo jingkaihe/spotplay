@@ -77,7 +77,7 @@ func profileClearConfig() error {
 	for _, entry := range entries {
 		name := entry.Name()
 		switch name {
-		case "oauth.json", "auth.json":
+		case "oauth.json", "auth.json", "sp_dc.json":
 			// Both removals unlink a leaf symlink, never its target.
 			if !entry.Type().IsRegular() && entry.Type()&fs.ModeSymlink == 0 {
 				err = fmt.Errorf("refusing to remove non-file %s", name)
