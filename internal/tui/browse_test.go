@@ -47,10 +47,8 @@ func TestParsePageShapes(t *testing.T) {
 		{"page", tracksPage(1, 2, true), []string{"Track 1", "Track 2"}, true},
 		{"last page", tracksPage(1, 1, false), []string{"Track 1"}, false},
 		{"search", `{"albums": {"items": [{"uri": "spotify:album:a", "name": "A"}], "next": true}}`, []string{"A"}, true},
-		{"web api next", `{"items": [{"uri": "spotify:album:a", "name": "A"}], "next": "https://api.spotify.com/v1/x?offset=1"}`, []string{"A"}, true},
-		{"web api end", `{"items": [{"uri": "spotify:album:a", "name": "A"}], "next": null}`, []string{"A"}, false},
 		{"artist top", `{"artist": {"name": "Band"}, "tracks": [` + trackJSON(1, albumURI) + `]}`, []string{"Track 1"}, false},
-		{"wrapped", `{"items": [{"added_at": "x", "track": {"uri": "spotify:track:t", "name": "Wrapped"}}, null, {"uri": ""}]}`, []string{"Wrapped"}, false},
+		{"unusable entries", `{"items": [{"added_at": "x", "uri": "spotify:track:t", "name": "Kept"}, null, {"uri": ""}]}`, []string{"Kept"}, false},
 		{"empty", `{"items": []}`, nil, false},
 		{"null", "null", nil, false},
 	} {
@@ -321,7 +319,7 @@ func TestRemoveFromPlaylistAsksFirst(t *testing.T) {
 	assert.Equal(t, "/playlists/37i9dQZF1DXcBWIGoYBM5M/items", r.Path)
 	body, err := json.Marshal(r.Body)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"items": [{"uri": "spotify:track:0000000000000000000002"}]}`, string(body))
+	assert.JSONEq(t, `{"uris": ["spotify:track:0000000000000000000002"]}`, string(body))
 	assert.Equal(t, []string{"Track 1", "Track 3"}, names(h.m.view().current().entries))
 	assert.Contains(t, h.view(), "Removed “Track 2” from “Mix”")
 

@@ -242,7 +242,10 @@ func TestCatalogPodcastSearch(t *testing.T) {
 
 func TestCatalogPathID(t *testing.T) {
 	assert.Equal(t, "4aawyAB9vmqN3uQ7FjRGTy", catalogPathID("/albums/4aawyAB9vmqN3uQ7FjRGTy/tracks", "/albums/", "/tracks", "album"))
-	for _, path := range []string{"/albums/x/tracks", "/albums/4aawyAB9vmqN3uQ7FjRGTy", "/albums//tracks", "/artists/4aawyAB9vmqN3uQ7FjRGTy/tracks"} {
+	for _, path := range []string{
+		"/albums/x/tracks", "/albums/4aawyAB9vmqN3uQ7FjRGTy", "/albums//tracks",
+		"/artists/4aawyAB9vmqN3uQ7FjRGTy/tracks", "4aawyAB9vmqN3uQ7FjRGTy/tracks",
+	} {
 		assert.Empty(t, catalogPathID(path, "/albums/", "/tracks", "album"), path)
 	}
 }

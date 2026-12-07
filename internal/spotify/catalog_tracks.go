@@ -81,8 +81,9 @@ func lookupTracks(
 
 // artistTopTracksID returns the validated artist ID of a top-tracks path.
 func artistTopTracksID(path string) string {
-	id, ok := strings.CutPrefix(path, "/artists/")
-	if id, ok = strings.CutSuffix(id, "/top-tracks"); !ok {
+	id, hasPrefix := strings.CutPrefix(path, "/artists/")
+	id, hasSuffix := strings.CutSuffix(id, "/top-tracks")
+	if !hasPrefix || !hasSuffix {
 		return ""
 	}
 	if _, err := commands.SpotifyURI(id, "artist", "artist"); err != nil {

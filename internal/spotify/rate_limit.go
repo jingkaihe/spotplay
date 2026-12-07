@@ -69,7 +69,7 @@ func cooldownDir(create bool) (string, error) {
 		return "", err
 	}
 	base := filepath.Join(cache, "spotplay")
-	dir := filepath.Join(base, "web-api-backoff")
+	dir := filepath.Join(base, "backoff")
 	for _, path := range []string{base, dir} {
 		if create {
 			if err := os.MkdirAll(path, 0700); err != nil {

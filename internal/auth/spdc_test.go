@@ -92,14 +92,21 @@ func TestSPDCLoginExchange(t *testing.T) {
 		return spdcTestResponse(404, "{}"), nil
 	})
 	ctx := context.Background()
-	SPDCLoginTransport = transport
-	t.Cleanup(func() { SPDCLoginTransport = nil })
+	spdcTransport = transport
+	t.Cleanup(func() { spdcTransport = nil })
 	require.Error(t, SPDCLogin(ctx, io.Discard, "sp_dc=not-a-cookie"), "accepted a full Cookie header")
 	require.NoError(t, SPDCLogin(ctx, io.Discard, "fixture-cookie"))
 	require.GreaterOrEqual(t, calls, 3, "expected server-time, bundle and token calls")
-	tok, err := spdcToken(ctx, transport)
+	// Force a refresh through the same transport.
+	cred, err := spdcLoad()
+	require.NoError(t, err)
+	cred.ExpiresAt = time.Now()
+	require.NoError(t, spdcStore(cred))
+	before := calls
+	tok, err := Token(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "fixture-access", tok)
+	require.Greater(t, calls, before, "expired token was not refreshed")
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"sp_dc":"fixture-cookie"`, "credential not stored as sp_dc JSON")

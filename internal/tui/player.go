@@ -72,7 +72,7 @@ type artwork struct {
 }
 
 // The JSON below is what 'spotplay --json' prints: the Web API shape, which
-// the cookie login's Connect and catalog backends reproduce.
+// the Connect and catalog backends reproduce.
 
 type imageJSON struct {
 	URL    string `json:"url"`
@@ -100,9 +100,6 @@ type itemJSON struct {
 	AlbumType   string      `json:"album_type"`
 	ReleaseDate string      `json:"release_date"`
 	Publisher   string      `json:"publisher"`
-	// Web API playlist pages wrap their entries.
-	Track *itemJSON `json:"track"`
-	Item  *itemJSON `json:"item"`
 }
 
 type deviceJSON struct {
@@ -138,8 +135,8 @@ func (j deviceJSON) device() device {
 	return d
 }
 
-// deviceType turns Connect's CAST_VIDEO or the Web API's CastVideo style
-// names into readable text, e.g. Cast video.
+// deviceType turns Connect's device types, such as CAST_VIDEO, into readable
+// text, e.g. Cast video.
 func deviceType(raw string) string {
 	runes := []rune(strings.ToLower(strings.ReplaceAll(clean(raw), "_", " ")))
 	if len(runes) == 0 {
@@ -150,14 +147,6 @@ func deviceType(raw string) string {
 }
 
 func (j *itemJSON) item() *item {
-	if j != nil && j.URI == "" {
-		if j.Track != nil {
-			return j.Track.item()
-		}
-		if j.Item != nil {
-			return j.Item.item()
-		}
-	}
 	if j == nil || j.URI == "" {
 		return nil
 	}
@@ -211,8 +200,8 @@ func (j *itemJSON) item() *item {
 	return it
 }
 
-// isNull reports an empty reply: the Web API answers 204 and Connect null
-// when nothing is playing.
+// isNull reports an empty reply: Connect answers null when nothing is
+// playing, and writes return no data.
 func isNull(data []byte) bool {
 	data = bytes.TrimSpace(data)
 	return len(data) == 0 || bytes.Equal(data, []byte("null"))
@@ -271,8 +260,8 @@ func parsePage(data []byte) (items []item, more bool, err error) {
 		return nil, false, errors.New("Spotify returned an unreadable list")
 	}
 	type page struct {
-		Items []*itemJSON     `json:"items"`
-		Next  json.RawMessage `json:"next"`
+		Items []*itemJSON `json:"items"`
+		Next  bool        `json:"next"`
 	}
 	var p page
 	switch {
@@ -295,10 +284,7 @@ func parsePage(data []byte) (items []item, more bool, err error) {
 			items = append(items, *it)
 		}
 	}
-	// Pathfinder marks a next page with true, the Web API with its URL.
-	next := string(bytes.TrimSpace(p.Next))
-	more = next != "" && next != "null" && next != "false" && next != `""`
-	return items, more, nil
+	return items, p.Next, nil
 }
 
 func albumType(kind string) string {

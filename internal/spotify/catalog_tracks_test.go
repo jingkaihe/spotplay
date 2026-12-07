@@ -432,7 +432,7 @@ func TestArtistTopTracksID(t *testing.T) {
 	assert.Equal(t, "4tZwfgrHOc3mvqYlEYSvVi", artistTopTracksID("/artists/4tZwfgrHOc3mvqYlEYSvVi/top-tracks"))
 	for _, path := range []string{
 		"/artists/4tZwfgrHOc3mvqYlEYSvVi", "/artists/../top-tracks", "/artists/x/top-tracks",
-		"/tracks/4tZwfgrHOc3mvqYlEYSvVi/top-tracks",
+		"/tracks/4tZwfgrHOc3mvqYlEYSvVi/top-tracks", "4tZwfgrHOc3mvqYlEYSvVi/top-tracks",
 	} {
 		assert.Empty(t, artistTopTracksID(path), path)
 	}

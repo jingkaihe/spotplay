@@ -75,8 +75,8 @@ func TestOutputViews(t *testing.T) {
 		{
 			view: "page",
 			data: `{
-                "items": [null, {"track":{"name":"Liked"}}, {"item":{"name":"In playlist"}}],
-                "next": "more"
+                "items": [null, {"name":"Liked"}, {"name":"In playlist"}],
+                "next": true
             }`,
 			want: []string{"(unavailable)", "Liked", "In playlist", "--offset 3"},
 		},

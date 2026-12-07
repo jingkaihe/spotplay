@@ -2,32 +2,11 @@ package commands
 
 import "net/url"
 
-// BodyURIs reads a string-array field from a request body, whether the builder
-// stored it as []string or []map[string]string.
+// BodyURIs reads a []string field, such as "uris", from a request body.
 func BodyURIs(body any, field string) []string {
 	m, _ := body.(map[string]any)
-	if m == nil {
-		return nil
-	}
-	switch values := m[field].(type) {
-	case []string:
-		return values
-	case []any:
-		out := make([]string, 0, len(values))
-		for _, v := range values {
-			if s, ok := v.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
-	case []map[string]string:
-		out := make([]string, 0, len(values))
-		for _, v := range values {
-			out = append(out, v["uri"])
-		}
-		return out
-	}
-	return nil
+	uris, _ := m[field].([]string)
+	return uris
 }
 
 // Request describes a Spotify operation in Web API terms, which the backends

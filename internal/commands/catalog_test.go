@@ -36,8 +36,8 @@ func TestCatalogRequest(t *testing.T) {
 		{[]string{"track", "info", catalogID, share + "track/" + catalogID + "?si=x", catalogTrack}, "GET", "/tracks", "tracks", url.Values{"ids": {catalogID + "," + catalogID + "," + catalogID}}, ""},
 		{[]string{"artist", "top", share + "intl-de/artist/" + catalogID}, "GET", "/artists/" + catalogID + "/top-tracks", "tracks", nil, ""},
 		{[]string{"artist", "top", catalogID}, "GET", "/artists/" + catalogID + "/top-tracks", "tracks", nil, ""},
-		{[]string{"artist", "albums", "spotify:artist:" + catalogID}, "GET", "/artists/" + catalogID + "/albums", "page", url.Values{"include_groups": {"album,single,compilation"}, "limit": {"20"}, "offset": {"0"}}, ""},
-		{[]string{"artist", "albums", "--limit=50", "--offset=20", share + "artist/" + catalogID}, "GET", "/artists/" + catalogID + "/albums", "page", url.Values{"include_groups": {"album,single,compilation"}, "limit": {"50"}, "offset": {"20"}}, ""},
+		{[]string{"artist", "albums", "spotify:artist:" + catalogID}, "GET", "/artists/" + catalogID + "/albums", "page", url.Values{"limit": {"20"}, "offset": {"0"}}, ""},
+		{[]string{"artist", "albums", "--limit=50", "--offset=20", share + "artist/" + catalogID}, "GET", "/artists/" + catalogID + "/albums", "page", url.Values{"limit": {"50"}, "offset": {"20"}}, ""},
 		{[]string{"album", "tracks", catalogAlbum}, "GET", "/albums/" + catalogID + "/tracks", "page", url.Values{"limit": {"50"}, "offset": {"0"}}, ""},
 		{[]string{"search", "--type", "podcast", "huberman"}, "GET", "/search", "search:shows", url.Values{"q": {"huberman"}, "type": {"show"}, "limit": {"5"}, "offset": {"0"}}, ""},
 		{[]string{"show", "episodes", "spotify:show:" + catalogID}, "GET", "/shows/" + catalogID + "/episodes", "page", url.Values{"limit": {"20"}, "offset": {"0"}}, ""},
@@ -49,11 +49,11 @@ func TestCatalogRequest(t *testing.T) {
 		{[]string{"library", "remove", catalogAlbum}, "DELETE", "/me/library", "mutation", url.Values{"uris": {catalogAlbum}}, ""},
 		{[]string{"library", "contains", catalogAlbum, "spotify:artist:" + catalogID, catalogAlbum}, "GET", "/me/library/contains", "contains", url.Values{"uris": {catalogAlbum + ",spotify:artist:" + catalogID + "," + catalogAlbum}}, ""},
 		{[]string{"playlist", "list", "--offset=100000", "--limit=1"}, "GET", "/me/playlists", "page", url.Values{"limit": {"1"}, "offset": {"100000"}}, ""},
-		{[]string{"playlist", "items", "--limit=50", catalogPlaylistID, "--offset=1"}, "GET", items, "page", url.Values{"additional_types": {"track,episode"}, "limit": {"50"}, "offset": {"1"}}, ""},
+		{[]string{"playlist", "items", "--limit=50", catalogPlaylistID, "--offset=1"}, "GET", items, "page", url.Values{"limit": {"50"}, "offset": {"1"}}, ""},
 		{[]string{"playlist", "create", "After Hours"}, "POST", "/me/playlists", "object", nil, `{"public":false,"name":"After Hours"}`},
 		{[]string{"playlist", "create", "--description", "Sets from 2026", "--public", "After Hours"}, "POST", "/me/playlists", "object", nil, `{"name":"After Hours","public":true,"description":"Sets from 2026"}`},
 		{[]string{"playlist", "add", share + "playlist/" + catalogPlaylistID + "?si=x", catalogTrack, share + "episode/" + catalogID, catalogTrack}, "POST", items, "mutation", nil, `{"uris":["` + catalogTrack + `","` + catalogEpisode + `","` + catalogTrack + `"]}`},
-		{[]string{"playlist", "remove", "spotify:playlist:" + catalogPlaylistID, catalogEpisode, catalogTrack}, "DELETE", items, "mutation", nil, `{"items":[{"uri":"` + catalogEpisode + `"},{"uri":"` + catalogTrack + `"}]}`},
+		{[]string{"playlist", "remove", "spotify:playlist:" + catalogPlaylistID, catalogEpisode, catalogTrack}, "DELETE", items, "mutation", nil, `{"uris":["` + catalogEpisode + `","` + catalogTrack + `"]}`},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			r, err := testutil.BuildRequest(tc.args)

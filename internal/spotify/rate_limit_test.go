@@ -152,9 +152,9 @@ func TestCooldownRejectsUnsafeDirectories(t *testing.T) {
 		symlink   bool
 	}{
 		{"shared base", "spotplay", false},
-		{"shared marker directory", "spotplay/web-api-backoff", false},
+		{"shared marker directory", "spotplay/backoff", false},
 		{"symlink base", "spotplay", true},
-		{"symlink marker directory", "spotplay/web-api-backoff", true},
+		{"symlink marker directory", "spotplay/backoff", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testutil.Home(t)
@@ -200,7 +200,7 @@ func TestEmptyLibraryPage(t *testing.T) {
 		wantError  bool
 	}{
 		{`{"items":[]}`, "No saved tracks on this page.", false},
-		{`{"items":[{"track":{"name":"  "}}]}`, "(unavailable)", false},
+		{`{"items":[{"name":"  "}]}`, "(unavailable)", false},
 		{`{}`, "expected a page", true},
 		{"", "expected a page", true},
 	}

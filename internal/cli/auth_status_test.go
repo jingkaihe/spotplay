@@ -106,7 +106,7 @@ func TestAuthStatusCooldown(t *testing.T) {
 	cache, err := os.UserCacheDir()
 	require.NoError(t, err)
 	deadline := time.Now().Add(time.Hour).UTC().Truncate(time.Millisecond)
-	marker := filepath.Join(cache, "spotplay", "web-api-backoff", strconv.FormatInt(deadline.UnixMilli(), 10))
+	marker := filepath.Join(cache, "spotplay", "backoff", strconv.FormatInt(deadline.UnixMilli(), 10))
 	writeAuthStatusFixture(t, marker, "")
 
 	var report struct {

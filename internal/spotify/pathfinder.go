@@ -57,8 +57,6 @@ const (
 type pfClient struct {
 	http  *http.Client
 	token string
-	// base overrides the pathfinder origin for tests; empty means production.
-	base string
 	// tracks, when set, remembers decorated tracks across requests.
 	tracks *trackCache
 }
@@ -699,7 +697,7 @@ func (c *pfClient) playlistRemove(ctx context.Context, r commands.Request) ([]by
 		return nil, err
 	}
 	want := map[string]bool{}
-	for _, uri := range commands.BodyURIs(r.Body, "items") {
+	for _, uri := range commands.BodyURIs(r.Body, "uris") {
 		if uri != "" {
 			want[uri] = true
 		}

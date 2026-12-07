@@ -6,7 +6,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha1"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,12 +50,23 @@ type spdcBundleSecret struct {
 	Version int    `json:"version"`
 }
 
-// spdcSecretCache holds the discovered bundle secrets for the process lifetime.
+// spdcSecrets caches the discovered bundle secrets for the process lifetime.
 var (
 	spdcSecretsOnce sync.Once
 	spdcSecrets     []spdcBundleSecret
-	spdcSecretsErr  error
 )
+
+// spdcTransport lets tests replace the network; nil in production.
+var spdcTransport http.RoundTripper
+
+// spdcClient never follows redirects, so the cookie is never forwarded.
+func spdcClient() *http.Client {
+	return &http.Client{
+		Transport:     spdcTransport,
+		Timeout:       spdcHTTPTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
 
 // The secret is quoted with either single or double quotes; RE2 has no
 // backreferences, so accept both and trim the delimiters in post-processing.
@@ -186,10 +196,8 @@ func spdcActiveSecret(secrets []spdcBundleSecret) spdcBundleSecret {
 }
 
 // spdcExchange trades the sp_dc cookie for a user access token.
-func spdcExchange(ctx context.Context, client *http.Client, spdc string, transport http.RoundTripper) (spdcCredential, error) {
-	if transport != nil {
-		client.Transport = transport
-	}
+func spdcExchange(ctx context.Context, spdc string) (spdcCredential, error) {
+	client := spdcClient()
 	secrets := spdcDiscoverSecrets(ctx, client)
 	active := spdcActiveSecret(secrets)
 	now := spdcServerTime(ctx, client)
@@ -277,11 +285,7 @@ func SPDCLogin(ctx context.Context, out io.Writer, cookie string) error {
 	if !spdcValidCookie(cookie) {
 		return errors.New("Spotify sp_dc: paste the cookie value only, not a full Cookie header")
 	}
-	client := &http.Client{Timeout: spdcHTTPTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	if hook := SPDCLoginTransport; hook != nil {
-		client.Transport = hook
-	}
-	cred, err := spdcExchange(ctx, client, cookie, nil)
+	cred, err := spdcExchange(ctx, cookie)
 	if err != nil {
 		return err
 	}
@@ -294,11 +298,9 @@ func SPDCLogin(ctx context.Context, out io.Writer, cookie string) error {
 	return nil
 }
 
-// SPDCLoginTransport lets tests substitute the login transport; nil in production.
-var SPDCLoginTransport http.RoundTripper
-
-// spdcToken returns a fresh access token for the stored sp_dc credential.
-func spdcToken(ctx context.Context, transport http.RoundTripper) (string, error) {
+// Token returns the web-player access token for the saved sp_dc credential,
+// refreshing it when it is about to expire.
+func Token(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -312,8 +314,7 @@ func spdcToken(ctx context.Context, transport http.RoundTripper) (string, error)
 	if time.Until(cred.ExpiresAt) > spdcExpiryMargin {
 		return cred.AccessToken, nil
 	}
-	client := &http.Client{Timeout: spdcHTTPTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	cred, err = spdcExchange(ctx, client, cred.SPDC, transport)
+	cred, err = spdcExchange(ctx, cred.SPDC)
 	if err != nil {
 		return "", err
 	}
@@ -417,34 +418,14 @@ func spdcLoad() (spdcCredential, error) {
 	return cred, nil
 }
 
-func spdcConfigured() bool {
-	_, err := spdcLoad()
-	return err == nil
-}
-
-// SPDCCookie returns the stored cookie for status display (never the token).
-func spdcSecretPreview() string {
-	cred, err := spdcLoad()
-	if err != nil || len(cred.SPDC) < 8 {
-		return ""
-	}
-	sum := sha1.Sum([]byte(cred.SPDC))
-	return hex.EncodeToString(sum[:4])
-}
-
-// Token returns the web-player access token for the saved sp_dc credential,
-// refreshing it when it is about to expire.
-func Token(ctx context.Context) (string, error) {
-	return spdcToken(ctx, nil)
-}
-
 // SPDCConfigured reports whether an sp_dc credential is stored and readable.
 func SPDCConfigured() bool {
 	_, err := spdcLoad()
 	return err == nil
 }
 
-// SPDCCookieSource describes where a login cookie may come from.
+// SPDCCookie returns the login cookie from SPOTPLAY_SP_DC or
+// SPOTPLAY_COOKIE_FILE, or "" when neither is set.
 func SPDCCookie() (string, error) {
 	if v := strings.TrimSpace(os.Getenv("SPOTPLAY_SP_DC")); v != "" {
 		return v, nil

@@ -53,14 +53,6 @@ func groupDigits(n int64) string {
 
 func itemFields(v any) (name, by, uri string) {
 	m := object(v)
-	if m["name"] == nil && m["uri"] == nil {
-		for _, k := range []string{"item", "track", "album", "episode", "show", "audiobook"} {
-			if x := object(m[k]); x != nil {
-				m = x
-				break
-			}
-		}
-	}
 	name = strings.TrimSpace(text(m["name"]))
 	if name == "" {
 		name = "(unavailable)"

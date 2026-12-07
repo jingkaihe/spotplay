@@ -14,8 +14,9 @@ import (
 
 // catalogPathID returns the validated ID in /PREFIX/{id}/SUFFIX paths.
 func catalogPathID(path, prefix, suffix, kind string) string {
-	id, ok := strings.CutPrefix(path, prefix)
-	if id, ok = strings.CutSuffix(id, suffix); !ok {
+	id, hasPrefix := strings.CutPrefix(path, prefix)
+	id, hasSuffix := strings.CutSuffix(id, suffix)
+	if !hasPrefix || !hasSuffix {
 		return ""
 	}
 	if _, err := commands.SpotifyURI(id, kind, kind); err != nil {

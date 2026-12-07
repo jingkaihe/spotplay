@@ -114,7 +114,6 @@ func newArtistCommand(run requestRunner) *cobra.Command {
 		if err != nil {
 			return Request{}, err
 		}
-		q.Set("include_groups", "album,single,compilation")
 		return Request{Method: http.MethodGet, Path: "/artists/" + id + "/albums", Query: q, View: "page"}, nil
 	})
 	albums.Long = "List an artist's albums, then singles and compilations. This is the " +
@@ -246,7 +245,6 @@ func newPlaylistCommand(run requestRunner) *cobra.Command {
 		if err != nil {
 			return Request{}, err
 		}
-		q.Set("additional_types", "track,episode")
 		return Request{Method: http.MethodGet, Path: path, Query: q, View: "page"}, nil
 	})
 	entries.register(items.Flags())
@@ -288,17 +286,7 @@ func playlistEditCommand(name, short, method string, run requestRunner) *cobra.C
 		if err != nil {
 			return Request{}, err
 		}
-		r := Request{Method: method, Path: path, View: "mutation"}
-		if method == http.MethodPost {
-			r.Body = map[string]any{"uris": uris}
-		} else {
-			items := make([]map[string]string, len(uris))
-			for i, uri := range uris {
-				items[i] = map[string]string{"uri": uri}
-			}
-			r.Body = map[string]any{"items": items}
-		}
-		return r, nil
+		return Request{Method: method, Path: path, Body: map[string]any{"uris": uris}, View: "mutation"}, nil
 	})
 }
 
